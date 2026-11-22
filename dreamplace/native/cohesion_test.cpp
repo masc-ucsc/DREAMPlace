@@ -98,6 +98,12 @@ int main() {
           const double fd = (detail::cohesion(hi, lambda).value - detail::cohesion(lo, lambda).value) / (2 * eps);
           near(fd, axis ? g.y[i] : g.x[i], 1e-5, "target derivative disagrees with finite difference");
         }
+      auto empty = t;
+      empty.cohesion_groups = {CohesionGroup{}};
+      empty.cohesion_groups.front().has_target = true;
+      empty.validate();
+      check(detail::cohesion(empty, lambda).value == 0,
+            "empty target group changes the objective");
       auto bad_target = t;
       bad_target.cohesion_groups[0].target_x = std::nan("");
       rejects([&] { bad_target.validate(); });

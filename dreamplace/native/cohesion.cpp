@@ -10,7 +10,8 @@ Gradient cohesion(const Design &d, double lambda) {
   if (!lambda)
     return out;
   for (const auto &group : d.cohesion_groups) {
-    if ((group.nodes.size() < 2 && !group.has_target) || !group.weight)
+    if (group.nodes.empty() || (group.nodes.size() == 1 && !group.has_target) ||
+        !group.weight)
       continue;
     double area = 0, cx = 0, cy = 0;
     for (size_t k = 0; k < group.nodes.size(); ++k) {
