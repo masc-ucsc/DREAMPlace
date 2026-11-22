@@ -59,6 +59,12 @@ struct CohesionGroup {
   // Rigid contraction can put several logical members on the same node while
   // preserving their original cohesion energy and force by superposition.
   std::vector<std::pair<double, double>> offsets;
+  // Optional absolute world target of the group's area-weighted center (a
+  // centroid placed at coordinates). target_weight scales the pull of the
+  // center toward it, relative to the member cohesion weight.
+  bool has_target = false;
+  double target_x = 0, target_y = 0, target_weight = 1;
+  bool operator==(const CohesionGroup &) const = default;
 };
 // Candidate colors may overlap across groups. Explicit nodes may carry a
 // color, but cannot also be covered by a color listed in that same group.
@@ -247,6 +253,9 @@ struct GpUpdate {
   // Replacement must carry its own freshly rebound list, never stale node IDs.
   std::optional<std::vector<DensityReservation>> density_reservations;
   std::optional<std::vector<PairAnchor>> pair_anchors; // replace or clear at a checkpoint
+  // Replace or clear the cohesion groups at a checkpoint (nullopt preserves
+  // them). Empty areas use the physical node area at the checkpoint.
+  std::optional<std::vector<CohesionGroup>> cohesion_groups;
   // Retain the accepted full optimizer/filler/objective state, or restore it.
   // Restore cannot carry other updates; spent iterations never rewind.
   GpCheckpointAction action = GpCheckpointAction::update;

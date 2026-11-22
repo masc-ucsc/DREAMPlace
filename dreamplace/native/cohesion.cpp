@@ -10,7 +10,7 @@ Gradient cohesion(const Design &d, double lambda) {
   if (!lambda)
     return out;
   for (const auto &group : d.cohesion_groups) {
-    if (group.nodes.size() < 2 || !group.weight)
+    if ((group.nodes.size() < 2 && !group.has_target) || !group.weight)
       continue;
     double area = 0, cx = 0, cy = 0;
     for (size_t k = 0; k < group.nodes.size(); ++k) {
@@ -29,6 +29,12 @@ Gradient cohesion(const Design &d, double lambda) {
     }
     cx /= area;
     cy /= area;
+    double tx = 0, ty = 0;
+    if (group.has_target) {
+      tx = cx - (group.target_x - d.layout.xl);
+      ty = cy - (group.target_y - d.layout.yl);
+      out.value += lambda * group.weight * group.target_weight * (tx * tx + ty * ty);
+    }
     for (size_t k = 0; k < group.nodes.size(); ++k) {
       const int i = group.nodes[k];
       const double a = group.areas.empty() ? d.node_size_x[i] * d.node_size_y[i]
@@ -43,6 +49,11 @@ Gradient cohesion(const Design &d, double lambda) {
       out.value += weight * (dx * dx + dy * dy);
       out.x[i] += 2 * weight * dx;
       out.y[i] += 2 * weight * dy;
+      if (group.has_target) {
+        const double pull = 2 * lambda * group.weight * group.target_weight * (a / area);
+        out.x[i] += pull * tx;
+        out.y[i] += pull * ty;
+      }
     }
   }
   return out;

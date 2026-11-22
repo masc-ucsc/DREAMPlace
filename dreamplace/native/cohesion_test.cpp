@@ -74,6 +74,34 @@ int main() {
     }
     near(detail::cohesion(padded, lambda).value, grad.value, 1e-9,
          "halo changes physical-area cohesion");
+    {
+      // A group target pulls the area-weighted center, and a singleton may carry one.
+      auto t = d;
+      t.cohesion_groups[1].has_target = true;
+      t.cohesion_groups[1].target_x = 300;
+      t.cohesion_groups[1].target_y = 400;
+      t.cohesion_groups[0].has_target = true;
+      t.cohesion_groups[0].target_x = 500;
+      t.cohesion_groups[0].target_y = 500;
+      t.cohesion_groups[0].target_weight = 2;
+      t.validate();
+      const auto g = detail::cohesion(t, lambda);
+      near(g.x[2], 2 * lambda * (700 + 5. / 2 - 300), 1e-9, "singleton target force");
+      for (int axis = 0; axis < 2; ++axis)
+        for (int i = 0; i < 3; ++i) {
+          auto hi = t, lo = t;
+          auto &hp = axis ? hi.node_y : hi.node_x;
+          auto &lp = axis ? lo.node_y : lo.node_x;
+          const double eps = 1e-3;
+          hp[i] += eps;
+          lp[i] -= eps;
+          const double fd = (detail::cohesion(hi, lambda).value - detail::cohesion(lo, lambda).value) / (2 * eps);
+          near(fd, axis ? g.y[i] : g.x[i], 1e-5, "target derivative disagrees with finite difference");
+        }
+      auto bad_target = t;
+      bad_target.cohesion_groups[0].target_x = std::nan("");
+      rejects([&] { bad_target.validate(); });
+    }
     auto bad = d;
     bad.cohesion_groups[0].nodes.push_back(0);
     rejects([&] { bad.validate(); });
@@ -104,6 +132,36 @@ int main() {
           "cohesion fails to reduce scatter");
     check(enabled.node_x[2] == d.node_x[2] && enabled.node_y[2] == d.node_y[2],
           "cohesion moves fixed node");
+    {
+      // Groups installed at a checkpoint pull like groups present from the start.
+      auto none = d, installed = d;
+      none.cohesion_groups.clear();
+      installed.cohesion_groups.clear();
+      Options c = o;
+      c.cohesion_weight = 1;
+      c.max_iterations = 40;
+      place(none, c);
+      c.checkpoint_interval = 5;
+      int calls = 0;
+      c.checkpoint = [&](const Design &, int iteration) {
+        GpUpdate update;
+        if (iteration > 0 && calls++ == 0) {
+          CohesionGroup g;
+          g.nodes = {0, 1};
+          g.weight = 4;
+          update.cohesion_groups = std::vector<CohesionGroup>{g};
+        }
+        return update;
+      };
+      place(installed, c);
+      check(calls > 0, "checkpoint never ran");
+      auto group = d.cohesion_groups;
+      group.resize(1);
+      group[0].weight = 4;
+      none.cohesion_groups = installed.cohesion_groups = group;
+      check(detail::cohesion(installed, 1).value < detail::cohesion(none, 1).value,
+            "checkpoint cohesion groups do not pull");
+    }
     o.cohesion_weight = -1;
     rejects([&] { place(enabled, o); });
     std::cout << "cohesion gradient, translation, halo weights, opt-in GP and "

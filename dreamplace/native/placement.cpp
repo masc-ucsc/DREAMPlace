@@ -946,6 +946,10 @@ void Design::validate() const {
   for (const auto &group : cohesion_groups) {
     require(finite(group.weight) && group.weight >= 0,
             "invalid cohesion group weight");
+    require(!group.has_target ||
+                (finite(group.target_x) && finite(group.target_y) &&
+                 finite(group.target_weight) && group.target_weight >= 0),
+            "invalid cohesion group target");
     require(group.areas.empty() || group.areas.size() == group.nodes.size(),
             "cohesion area size mismatch");
     require(group.offsets.empty() || group.offsets.size() == group.nodes.size(),
@@ -1842,6 +1846,12 @@ Result place(Design &design, const Options &options, GpState *state,
     for (const auto &group : design.cohesion_groups) {
       salt(group.nodes.size());
       salt(std::bit_cast<std::uint64_t>(group.weight));
+      if (group.has_target) {
+        salt(0x7461726765743031ULL);
+        salt(std::bit_cast<std::uint64_t>(group.target_x));
+        salt(std::bit_cast<std::uint64_t>(group.target_y));
+        salt(std::bit_cast<std::uint64_t>(group.target_weight));
+      }
       for (int i : group.nodes) {
         salt(i);
       }
@@ -4361,7 +4371,8 @@ Result place(Design &design, const Options &options, GpState *state,
                   "GP rollback has no retained checkpoint");
           require(!update.stop_movable_updates && !update.timing_violation &&
                       update.net_weights.empty() && !update.pin_timing &&
-                      !update.density_reservations && !update.pair_anchors,
+                      !update.density_reservations && !update.pair_anchors &&
+                      !update.cohesion_groups,
                   "GP restore cannot carry objective updates");
           const auto &saved = *retained_checkpoint;
           const auto &s = saved.state;
@@ -4431,7 +4442,8 @@ Result place(Design &design, const Options &options, GpState *state,
                       update.node_size_y.empty() &&
                       update.pin_offset_x.empty() &&
                       update.pin_offset_y.empty() && !update.pin_timing &&
-                      !update.density_reservations && !update.pair_anchors,
+                      !update.density_reservations && !update.pair_anchors &&
+                      !update.cohesion_groups,
                   "GP replacement cannot be combined with field updates");
           Design candidate = std::move(*update.replacement);
           candidate.pin_timing.reset();
@@ -4558,6 +4570,18 @@ Result place(Design &design, const Options &options, GpState *state,
             candidate.pin_timing = update.pin_timing;
           if (update.pair_anchors)
             candidate.pair_anchors = std::move(*update.pair_anchors);
+          if (update.cohesion_groups) {
+            candidate.cohesion_groups = std::move(*update.cohesion_groups);
+            for (auto &group : candidate.cohesion_groups) {
+              if (group.areas.empty()) {
+                for (int i : group.nodes) {
+                  require(i >= 0 && i < original,
+                          "GP checkpoint cohesion member out of range");
+                  group.areas.push_back(physical_area(i));
+                }
+              }
+            }
+          }
           if (update.density_reservations)
             candidate.density_reservations = *update.density_reservations;
           assign(candidate.node_size_x, update.node_size_x);
@@ -4588,10 +4612,18 @@ Result place(Design &design, const Options &options, GpState *state,
           const bool reservations_changed =
               candidate.density_reservations != d.density_reservations;
           const bool anchors_changed = candidate.pair_anchors != d.pair_anchors;
-          const bool weights_changed = candidate.net_weights != d.net_weights || anchors_changed;
+          const bool cohesion_changed =
+              candidate.cohesion_groups != d.cohesion_groups;
+          const bool weights_changed = candidate.net_weights != d.net_weights ||
+                                       anchors_changed || cohesion_changed;
           if (anchors_changed) {
             d.pair_anchors = candidate.pair_anchors;
             model.pair_anchors = candidate.pair_anchors;
+            forget_feasible();
+          }
+          if (cohesion_changed) {
+            d.cohesion_groups = candidate.cohesion_groups;
+            model.cohesion_groups = candidate.cohesion_groups;
             forget_feasible();
           }
           const bool geometry_changed =

@@ -705,7 +705,20 @@ over the existing GP schedule. The coefficient has inverse-coordinate units
 centers and physical areas are used; halo padding preserves both the physical
 centers and area weights. Fillers and zero-area terminals are excluded. Fixed
 members can contribute to a centroid but remain fixed. Singleton groups have
-zero energy. A node can belong to at most one group.
+zero energy. A node can belong to at most one group, unless every group that
+holds it gives explicit `offsets` (zeros are fine): a clock gate shared by
+several leaf groups, or a block of one group inside a larger one, are members
+of both.
+
+`CohesionGroup::offsets` are the layout of a centroid: a member's center plus
+its offset is what is pulled to the centroid, so offsets that are the negated
+slots of a row, column or array hold the members in that arrangement around
+the centroid. `has_target`, `target_x`, `target_y` and `target_weight` add a
+pull of the group's area-weighted center toward a world point (a centroid placed
+at coordinates); a singleton group may carry one. `GpUpdate::cohesion_groups`
+replaces the groups at a checkpoint, as `pair_anchors` does, so a host that
+regroups (clock leaf groups after the placement has spread) installs the new
+groups without restarting the optimizer.
 
 There are no group boxes, projections, fixed centroid terminals, or changes to
 macro/cell legalization. Group processing is linear in membership count (a
