@@ -718,7 +718,8 @@ pull of the group's area-weighted center toward a world point (a centroid placed
 at coordinates); a singleton group may carry one. `GpUpdate::cohesion_groups`
 replaces the groups at a checkpoint, as `pair_anchors` does, so a host that
 regroups (clock leaf groups after the placement has spread) installs the new
-groups without restarting the optimizer.
+groups without restarting the optimizer: unlike a change of net weights, a replacement of the cohesion groups neither restarts the step
+estimate nor forgets the saved feasible point (a host may regroup every few iterations).
 
 There are no group boxes, projections, fixed centroid terminals, or changes to
 macro/cell legalization. Group processing is linear in membership count (a

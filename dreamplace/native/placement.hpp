@@ -646,6 +646,10 @@ struct Options {
   // from zero to this value over schedule_iterations (or max_iterations).
   // Zero disables it exactly; no boxes or changes to legalization.
   double cohesion_weight = 0;
+  // The cohesion groups are a weak guide, not an objective to preserve (clock leaf groups pulling flops together). By default a
+  // positive cohesion_weight turns off the features whose selection cost does not measure it: the best-sample choice of the
+  // post-density continuation, the routing-plateau handoff and adaptive density. An auxiliary cohesion leaves them on.
+  bool cohesion_auxiliary = false;
   double order_weight = 0, order_growth = 1;
   int schedule_iterations = 0;
   RoutePolicy route;

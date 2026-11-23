@@ -1843,6 +1843,8 @@ Result place(Design &design, const Options &options, GpState *state,
   }
   if (o.cohesion_weight > 0) {
     salt(std::bit_cast<std::uint64_t>(o.cohesion_weight));
+    if (o.cohesion_auxiliary)
+      salt(0x6175786c696172ULL);
     for (const auto &group : design.cohesion_groups) {
       salt(group.nodes.size());
       salt(std::bit_cast<std::uint64_t>(group.weight));
@@ -2716,7 +2718,7 @@ Result place(Design &design, const Options &options, GpState *state,
     const bool track_post_density =
         o.post_density_factor > 0 && o.post_density_patience > 0 && !state &&
         !o.magnet_runtime && !o.trial_tuning && !centroids &&
-        !o.macro_align_weight && !o.cohesion_weight &&
+        !o.macro_align_weight && !(o.cohesion_weight && !o.cohesion_auxiliary) &&
         !(o.order_weight > 0 && !design.order_edges.empty());
     // A routing estimate is noisy: violations within 5% (+1e-3) tie.
     const auto route_band = [](double v) { return .05 * v + 1e-3; };
@@ -4614,8 +4616,11 @@ Result place(Design &design, const Options &options, GpState *state,
           const bool anchors_changed = candidate.pair_anchors != d.pair_anchors;
           const bool cohesion_changed =
               candidate.cohesion_groups != d.cohesion_groups;
-          const bool weights_changed = candidate.net_weights != d.net_weights ||
-                                       anchors_changed || cohesion_changed;
+          // Regrouping an auxiliary guide preserves the optimizer history. An authored objective
+          // changes the cost against which retained feasible samples were evaluated.
+          const bool weights_changed =
+              candidate.net_weights != d.net_weights || anchors_changed ||
+              (cohesion_changed && !o.cohesion_auxiliary);
           if (anchors_changed) {
             d.pair_anchors = candidate.pair_anchors;
             model.pair_anchors = candidate.pair_anchors;
@@ -4624,7 +4629,8 @@ Result place(Design &design, const Options &options, GpState *state,
           if (cohesion_changed) {
             d.cohesion_groups = candidate.cohesion_groups;
             model.cohesion_groups = candidate.cohesion_groups;
-            forget_feasible();
+            if (!o.cohesion_auxiliary)
+              forget_feasible();
           }
           const bool geometry_changed =
               reservations_changed || pin_timing_changed ||
@@ -5119,7 +5125,7 @@ Result place(Design &design, const Options &options, GpState *state,
             !state && !o.magnet_runtime && !o.trial_tuning && !centroids &&
             !o.movable_update && !o.macro_pull_update && !pin_timing_seen &&
             !o.macro_align_weight && !fixed_macro_weight &&
-            !o.cohesion_weight && !o.order_weight && !macro_routing &&
+            !(o.cohesion_weight && !o.cohesion_auxiliary) && !o.order_weight && !macro_routing &&
             !o.route.probe && global_iter + 1 < offset + o.max_iterations &&
             route_overflow > o.route.target_overflow && r.history.size() >= 6 &&
             std::none_of(d.node_macro.begin(),
@@ -5167,7 +5173,7 @@ Result place(Design &design, const Options &options, GpState *state,
             !o.magnet_runtime && !o.trial_tuning && !centroids &&
             !o.movable_update && !o.macro_pull_update && !pin_timing_seen &&
             !o.macro_align_weight && !fixed_macro_weight &&
-            !o.cohesion_weight && !o.order_weight && !macro_routing &&
+            !(o.cohesion_weight && !o.cohesion_auxiliary) && !o.order_weight && !macro_routing &&
             !o.route.probe && opacity_settled &&
             macro_pulls_ready &&
             std::none_of(movable_holds.begin(), movable_holds.end(),
