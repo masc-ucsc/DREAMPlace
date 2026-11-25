@@ -4554,6 +4554,12 @@ Result place(Design &design, const Options &options, GpState *state,
           align_pairs = alignment_pairs(d);
           // A saved feasible point belongs to the old netlist and dimensions.
           forget_feasible();
+          // So does the runaway guard's sample: its coordinates are indexed by
+          // the graph that was just replaced.
+          least_x.clear();
+          least_y.clear();
+          least_overflow = std::numeric_limits<double>::infinity();
+          least_iteration = 0;
           // Recompute density-step scaling for the new graph. Memory geometry
           // remains fixed; the next iteration reapplies its current schedule.
           density_initialized = false;
@@ -5318,6 +5324,15 @@ Result place(Design &design, const Options &options, GpState *state,
                    r.history.back().overflow, r.history.back().hpwl,
                    density_weight, least_overflow, least_hpwl,
                    least_iteration);
+      // The sample is a pose of the movable cells. Fixed nodes stay where
+      // they are now: a terminal update after the sample moved zero-area
+      // terminals (boundary pins of the macro stage), and returning their
+      // older coordinates moved fixed nodes (NVDLA O at density 0.5: "kernel
+      // moved a fixed node").
+      std::copy(x.begin() + d.num_movable, x.begin() + original,
+                least_x.begin() + d.num_movable);
+      std::copy(y.begin() + d.num_movable, y.begin() + original,
+                least_y.begin() + d.num_movable);
       x = std::move(least_x);
       y = std::move(least_y);
       r.density_weight = least_weight;
