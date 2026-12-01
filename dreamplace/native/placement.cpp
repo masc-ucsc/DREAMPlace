@@ -1,6 +1,8 @@
 // BSD-3-Clause. See LICENSE.
 #include "dreamplace/native/placement.hpp"
 
+#include <numbers>
+#include <unordered_map>
 #include <algorithm>
 #include <bit>
 #include <chrono>
@@ -88,6 +90,74 @@ int select_gp_trial(const std::vector<GpTrialScore> &scores,
   return active.front();
 }
 namespace {
+// Pairwise short-range repulsion between movable standard cells (Options::cell_repulsion_*): discs of the cells'
+// own area, interacting within reach * (r_i + r_j); energy sum of depth^2, gradient into gx/gy. Neighbours by a
+// uniform hash grid, so the cost is linear in the cells. Returns the sum of |gradient|.
+double cell_repulsion_gradient(const Design &d, double reach, std::vector<double> &gx,
+                               std::vector<double> &gy) {
+  const int n = d.num_movable;
+  gx.assign(n, 0);
+  gy.assign(n, 0);
+  std::vector<double> r(n, 0);
+  double rmax = 0;
+  for (int i = 0; i < n; ++i) {
+    if (!d.node_macro.empty() && d.node_macro[i])
+      continue;
+    r[i] = reach * std::sqrt(d.node_size_x[i] * d.node_size_y[i] / std::numbers::pi);
+    rmax = std::max(rmax, r[i]);
+  }
+  if (rmax <= 0)
+    return 0;
+  const double cell = 2 * rmax;
+  std::unordered_map<std::int64_t, std::vector<int>> grid;
+  const auto key = [](std::int64_t a, std::int64_t b) { return (a << 32) ^ (b & 0xffffffff); };
+  std::vector<double> cx(n), cy(n);
+  for (int i = 0; i < n; ++i) {
+    if (r[i] <= 0)
+      continue;
+    cx[i] = d.node_x[i] + d.node_size_x[i] / 2;
+    cy[i] = d.node_y[i] + d.node_size_y[i] / 2;
+    grid[key(std::int64_t(std::floor(cx[i] / cell)), std::int64_t(std::floor(cy[i] / cell)))].push_back(i);
+  }
+  double force = 0;
+  for (int i = 0; i < n; ++i) {
+    if (r[i] <= 0)
+      continue;
+    const auto bx = std::int64_t(std::floor(cx[i] / cell)), by = std::int64_t(std::floor(cy[i] / cell));
+    for (std::int64_t ax = bx - 1; ax <= bx + 1; ++ax) {
+      for (std::int64_t ay = by - 1; ay <= by + 1; ++ay) {
+        const auto it = grid.find(key(ax, ay));
+        if (it == grid.end())
+          continue;
+        for (const int j : it->second) {
+          if (j <= i)
+            continue;
+          double dx = cx[i] - cx[j], dy = cy[i] - cy[j];
+          const double dist = std::hypot(dx, dy), depth = r[i] + r[j] - dist;
+          if (depth <= 0)
+            continue;
+          if (dist > 0) {
+            dx /= dist;
+            dy /= dist;
+          } else {  // exactly stacked: a deterministic direction, equal and opposite
+            const std::uint64_t h = (std::uint64_t(i) + 1) * 0x9e3779b97f4a7c15ULL ^ (std::uint64_t(j) + 1) * 0xbf58476d1ce4e5b9ULL;
+            const double angle = 2 * std::numbers::pi * double(h % 1024) / 1024;
+            dx = std::cos(angle);
+            dy = std::sin(angle);
+          }
+          const double s = -2 * depth;
+          gx[i] += s * dx;
+          gy[i] += s * dy;
+          gx[j] -= s * dx;
+          gy[j] -= s * dy;
+        }
+      }
+    }
+  }
+  for (int i = 0; i < n; ++i)
+    force += std::abs(gx[i]) + std::abs(gy[i]);
+  return force;
+}
 // Hash values rather than object bytes: padding, pointers and elapsed time
 // are not part of a reproducible numerical baseline.
 struct OptimizerHash {
@@ -377,6 +447,10 @@ void options_check(const Options &o) {
   require(o.max_iterations >= 0 && o.bins_x >= 2 && o.bins_x <= 1024 &&
               o.bins_y >= 2 && o.bins_y <= 1024,
           "invalid iteration limit or bin count (2..1024)");
+  require(std::isfinite(o.cell_repulsion_weight) && o.cell_repulsion_weight >= 0 &&
+              std::isfinite(o.cell_repulsion_reach) && o.cell_repulsion_reach > 0 &&
+              o.cell_repulsion_reach <= 4 && o.cell_repulsion_start >= 0,
+          "invalid cell repulsion options");
   require(finite(o.local_density_weight) && o.local_density_weight >= 0 &&
               finite(o.local_density_range) && o.local_density_range > 0 &&
               finite(o.local_density_jitter) && o.local_density_jitter >= 0 &&
@@ -1762,6 +1836,12 @@ Result place(Design &design, const Options &options, GpState *state,
       salt(std::bit_cast<std::uint64_t>(v));
     }
   }
+  if (o.cell_repulsion_weight > 0) {
+    salt(0x63656c6c72657075ULL);
+    salt(std::bit_cast<std::uint64_t>(o.cell_repulsion_weight));
+    salt(std::bit_cast<std::uint64_t>(o.cell_repulsion_reach));
+    salt(std::uint64_t(o.cell_repulsion_start));
+  }
   if (o.macro_cell_density_weight) {
     salt(0x6d6163726f726563ULL); // long-range, stage-calibrated cell pressure
     salt(std::bit_cast<std::uint64_t>(o.macro_cell_density_weight));
@@ -2427,6 +2507,7 @@ Result place(Design &design, const Options &options, GpState *state,
     std::unique_ptr<detail::LocalDensity> local_density;
     std::unique_ptr<detail::LocalDensity> macro_cell_density;
     double macro_cell_scale = -1;
+    double cell_repulsion_scale = -1;  // frozen at the first step the cell repulsion runs
     const auto rebuild_macro_cell_density = [&] {
       if (o.macro_cell_density_weight <= 0) {
         return;
@@ -2446,8 +2527,8 @@ Result place(Design &design, const Options &options, GpState *state,
         o.local_density_target < 0 ? o.target_density : o.local_density_target;
     if (o.local_density_weight > 0 || o.macro_cell_density_weight > 0 ||
         o.macro_density_pull_weight > 0) {
-      require(!state || o.trial_tuning,
-              "local spreading continuation requires a GP trial");
+      // The local field is stateless (rebuilt from positions every step and calibrated against the ordinary force),
+      // and its settings are in the solver signature, so a continuation slice may carry it like a fresh solve.
       local_density = std::make_unique<detail::LocalDensity>(
           model, o.local_density_bins, o.local_density_range, local_target,
           o.num_threads);
@@ -3746,6 +3827,42 @@ Result place(Design &design, const Options &options, GpState *state,
         r.local_density_seconds += std::chrono::duration<double>(
                                        std::chrono::steady_clock::now() - begin)
                                        .count();
+      }
+      // A solve that settles an already spread placement (hold_overflow: region refinement, area resume) has no
+      // clumped start to wait out: the repulsion runs from its first step.
+      if (o.cell_repulsion_weight > 0 && (global_iter >= o.cell_repulsion_start || o.hold_overflow)) {
+        const auto begin = std::chrono::steady_clock::now();
+        std::vector<double> rx, ry;
+        const double force = cell_repulsion_gradient(d, o.cell_repulsion_reach, rx, ry);
+        if (cell_repulsion_scale < 0 && force > 0) {
+          double base = 0;
+          for (int i = 0; i < d.num_movable; ++i) {
+            if (d.node_macro.empty() || !d.node_macro[i]) {
+              base += std::abs(wg.x[i] + density_weight * dg.x[i]) + std::abs(wg.y[i] + density_weight * dg.y[i]);
+            }
+          }
+          // Against a physical reference, not the current overlap (still huge while the cells spread): a cell
+          // overlapping one neighbour by its own radius feels weight times the average ordinary force per cell.
+          double reference = 0;
+          for (int i = 0; i < d.num_movable; ++i) {
+            if (d.node_macro.empty() || !d.node_macro[i]) {
+              reference += 2 * o.cell_repulsion_reach *
+                           std::sqrt(d.node_size_x[i] * d.node_size_y[i] / std::numbers::pi);
+            }
+          }
+          cell_repulsion_scale = o.cell_repulsion_weight * base / std::max(reference, 1e-12);
+          r.cell_repulsion_coefficient = cell_repulsion_scale;
+          std::fprintf(stderr, "cell repulsion: step %d coefficient %.4g force %.4g base %.4g reference %.4g\n",
+                       global_iter, cell_repulsion_scale, force, base, reference);
+        }
+        const double scale = std::max(0., cell_repulsion_scale);
+        for (int i = 0; i < d.num_movable; ++i) {
+          wg.x[i] += scale * rx[i];
+          wg.y[i] += scale * ry[i];
+        }
+        r.cell_repulsion_force = std::max(r.cell_repulsion_force, scale * force);
+        r.cell_repulsion_seconds +=
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
       }
       if (macro_cell_density) {
         const auto begin = std::chrono::steady_clock::now();

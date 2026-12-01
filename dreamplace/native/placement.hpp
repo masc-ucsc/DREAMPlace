@@ -513,6 +513,12 @@ struct Options {
   // Independent auxiliary grid; 0 follows density bins. Keeps RUDY/LG/DP
   // resolution unchanged.
   int auxiliary_bins = 0;
+  // Short-range cell repulsion: each movable standard cell is a disc of its own area; two cells closer than
+  // cell_repulsion_reach times the sum of their radii push apart with energy (overlap depth)^2. The coefficient is
+  // calibrated once, when the term starts (global step cell_repulsion_start), to cell_repulsion_weight times the
+  // ordinary wirelength + density force, and then frozen, so it stays strong while the overlap shrinks. 0: off.
+  double cell_repulsion_weight = 0, cell_repulsion_reach = 1.5;
+  int cell_repulsion_start = 100;
   double local_density_weight = 0, local_density_range = 4,
          local_density_jitter = .01;
   double local_density_target = -1; // -1 inherits the global target density
@@ -841,6 +847,7 @@ struct Result {
   std::vector<DetailedSample> detailed_history;
   int iterations = 0, selected_iteration = 0;
   double local_density_seconds = 0, local_density_force = 0;
+  double cell_repulsion_coefficient = 0, cell_repulsion_force = 0, cell_repulsion_seconds = 0;
   double macro_cell_density_seconds = 0, macro_cell_density_force = 0;
   double macro_cell_density_screening_length = 0;
   double macro_cell_density_coefficient = 0;
