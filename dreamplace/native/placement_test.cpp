@@ -9,6 +9,8 @@
 #include <iostream>
 #include <limits>
 #include <numbers>
+#include <numeric>
+#include <random>
 #include <stdexcept>
 #include <string>
 
@@ -3203,8 +3205,122 @@ void route_policy_helpers() {
   p.target_overflow = p.switch_overflow * 2;
   rejects([&] { validate_route_policy(p); });
 }
+// Charge compensation drops a fixed macro's charge to target/inflation while
+// the free core holds the inflated cells above that level (no fillers left):
+// the macro becomes a potential well, the adaptive density weight keeps
+// doubling and cells collect inside it (NVDLA p). The fixed charge level keeps
+// the macro at the free core's level; the plateau stop returns the
+// least-overflow sample.
+struct WellRun {
+  Result result;
+  int inside = 0;
+  double max_weight = 0, wirelength = 0;
+};
+WellRun compensated_macro_well(bool level, int plateau) {
+  Design d;
+  d.layout = {0, 0, 48, 48, 1, 1};
+  const int cells = 560; // free core 1904: utilization 0.29
+  d.num_movable = cells;
+  std::mt19937 rng(7);
+  std::uniform_real_distribution<double> center(20, 27);
+  for (int i = 0; i < cells; ++i) {
+    d.node_x.push_back(center(rng));
+    d.node_y.push_back(center(rng));
+    d.node_size_x.push_back(1);
+    d.node_size_y.push_back(1);
+  }
+  d.node_x.push_back(14); // fixed macro 20 x 20 at the core's center
+  d.node_y.push_back(14);
+  d.node_size_x.push_back(20);
+  d.node_size_y.push_back(20);
+  d.node_macro.assign(cells + 1, 0);
+  d.node_macro[cells] = 1;
+  d.node_inflatable.assign(cells + 1, 1);
+  d.node_inflatable[cells] = 0;
+  std::uniform_int_distribution<int> any(0, cells - 1);
+  std::vector<int> start{0};
+  for (int i = 0; i < cells; ++i) { // chains plus a random partner
+    for (int j : {i, (i + 1) % cells, any(rng)}) {
+      d.pin2node.push_back(j);
+      d.pin_offset_x.push_back(.5);
+      d.pin_offset_y.push_back(.5);
+    }
+    start.push_back(int(d.pin2node.size()));
+  }
+  for (int k = 0; k < 40; ++k) { // macro edge pins tied to cells
+    d.pin2node.push_back(cells);
+    d.pin_offset_x.push_back(k % 2 ? 0 : 20);
+    d.pin_offset_y.push_back(k / 2);
+    d.pin2node.push_back(any(rng));
+    d.pin_offset_x.push_back(.5);
+    d.pin_offset_y.push_back(.5);
+    start.push_back(int(d.pin2node.size()));
+  }
+  d.flat_net2pin.resize(d.pin2node.size());
+  std::iota(d.flat_net2pin.begin(), d.flat_net2pin.end(), 0);
+  d.flat_net2pin_start = start;
+  d.build_maps();
+  Options o;
+  o.bins_x = o.bins_y = 16;
+  o.max_iterations = o.min_slice_iterations = 1500;
+  o.target_density = .6;
+  o.stop_overflow = .05;
+  o.adaptive_density = true;
+  o.post_density_factor = 4;
+  o.add_fillers = true;
+  o.legalize = o.detailed_place = false;
+  o.routability = o.improved_routability = true;
+  o.route.model = RouteModel::external;
+  o.route_external_interval = 20;
+  o.route_external = [](const Design &, int bx, int by) {
+    RudyResult r; // congested everywhere: inflation climbs to its cap
+    r.horizontal.assign(bx * by, 3);
+    r.vertical.assign(bx * by, 3);
+    r.pin_utilization.assign(bx * by, 0);
+    detail::accumulate_overflow(r);
+    return r;
+  };
+  o.routability_fixed_charge_level = level;
+  o.runaway_plateau_samples = plateau;
+  WellRun run;
+  run.result = place(d, o);
+  for (int i = 0; i < cells; ++i) {
+    const double cx = d.node_x[i] + .5, cy = d.node_y[i] + .5;
+    run.inside += cx > 14 && cx < 34 && cy > 14 && cy < 34;
+  }
+  for (const auto &sample : run.result.history)
+    run.max_weight = std::max(run.max_weight, sample.density_weight);
+  run.wirelength = hpwl(d);
+  return run;
+}
+void compensated_macro_is_not_a_well() {
+  const auto well = compensated_macro_well(false, 0);
+  const auto level = compensated_macro_well(true, 0);
+  const auto stop = compensated_macro_well(false, 6);
+  std::cerr << "macro well: default overflow " << well.result.overflow
+            << " inside " << well.inside << " weight " << well.max_weight
+            << " iterations " << well.result.iterations << "; level overflow "
+            << level.result.overflow << " inside " << level.inside << " weight "
+            << level.max_weight << " iterations " << level.result.iterations
+            << "; plateau stop overflow " << stop.result.overflow << " inside "
+            << stop.inside << " iterations " << stop.result.iterations
+            << " selected " << stop.result.selected_iteration << "; HPWL "
+            << well.wirelength << ' ' << level.wirelength << ' '
+            << stop.wirelength << '\n';
+  check(well.result.overflow > .05 && well.max_weight > 1e6,
+        "fixture no longer reproduces the compensated macro well");
+  check(level.result.overflow <= .05 && level.max_weight < 1e3 &&
+            2 * level.inside < well.inside &&
+            level.wirelength < well.wirelength,
+        "fixed charge level still pulls cells into the macro");
+  check(stop.result.iterations < well.result.iterations &&
+            stop.result.selected_iteration < stop.result.iterations &&
+            stop.wirelength < well.wirelength,
+        "plateau stop did not return the least-overflow sample");
+}
 int main() {
   try {
+    compensated_macro_is_not_a_well();
     feasible_density_does_not_escalate_during_recovery();
     external_route_inflates_only_its_local_bin();
     automatic_grid_matches_explicit_grid();

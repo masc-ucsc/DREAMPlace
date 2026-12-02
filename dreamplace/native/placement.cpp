@@ -497,6 +497,7 @@ void options_check(const Options &o) {
   require(finite(o.stop_overflow) && o.stop_overflow >= 0 &&
               o.stop_overflow <= 1,
           "invalid overflow threshold");
+  require(o.runaway_plateau_samples >= 0, "negative runaway plateau samples");
   require(!o.density_weight_seed ||
               (finite(*o.density_weight_seed) && *o.density_weight_seed > 0),
           "invalid normalized density weight seed");
@@ -1997,6 +1998,10 @@ Result place(Design &design, const Options &options, GpState *state,
   if (o.improved_routability && !o.routability_charge_compensation) {
     salt(0x524f555445434847ULL);
   }
+  if (o.improved_routability && o.routability_charge_compensation &&
+      o.routability_fixed_charge_level) {
+    salt(0x4649584c4556454cULL);
+  }
   if (o.routability && o.routability_macro_weight > 0) {
     salt(0x525544594d414352ULL);
     salt(std::bit_cast<std::uint64_t>(o.routability_macro_weight));
@@ -2775,6 +2780,9 @@ Result place(Design &design, const Options &options, GpState *state,
     double least_hpwl = 0, least_weight = 0;
     int least_iteration = 0;
     bool runaway = false;
+    // runaway_plateau_samples: samples since the overflow last fell by 1%.
+    double plateau_overflow = std::numeric_limits<double>::infinity();
+    int plateau_samples = 0;
     // Post-density continuation record (see Options::post_density_patience):
     // the feasible samples with the least wirelength and the least routing
     // violation, and the anchors that define meaningful progress. Restoring
@@ -3606,8 +3614,29 @@ Result place(Design &design, const Options &options, GpState *state,
           ratio[i] = filler_scale * d.node_size_x[i] * d.node_size_y[i] /
                      (sx[i] * sy[i]);
         }
+        // Compensation lowers the fixed charge to target/ratio, but the free
+        // core holds the inflated cells at area * ratio / free_area when that
+        // exceeds the target (fillers vanish). Fixed bodies below that level
+        // are potential wells: a rising density weight pulls cells into them
+        // and the overflow inside them never falls (NVDLA p: overflow 0.125
+        // all inside macro bodies, weight 1e-6 -> 1e8, HPWL +50%). Optionally
+        // keep fixed bodies at least at the free core's level.
+        double fixed_target = target;
+        if (o.routability_fixed_charge_level && o.improved_routability &&
+            o.routability_charge_compensation) {
+          const double free_area =
+              width * height - fixed_area +
+              (o.vanished_memory ? fixed_macro_area - excluded_macro_area
+                                 : (transparent ? fixed_macro_area : 0));
+          const double real_charge =
+              area * inflated_ratio -
+              (o.scale_macro_density ? (1 - target) * macro_area : 0);
+          if (free_area > 0) {
+            fixed_target = std::max(target, real_charge / free_area);
+          }
+        }
         for (int i = d.num_movable; i < original; ++i) {
-          ratio[i] = sx[i] * sy[i] > 0 ? target * d.node_size_x[i] *
+          ratio[i] = sx[i] * sy[i] > 0 ? fixed_target * d.node_size_x[i] *
                                              d.node_size_y[i] / (sx[i] * sy[i])
                                        : 0;
         }
@@ -4948,6 +4977,20 @@ Result place(Design &design, const Options &options, GpState *state,
                      current_hpwl > 4 * least_hpwl &&
                      density_weight > 100 * std::max(least_weight, 1e-12)) {
             runaway = true;
+          }
+          // A plateau: the overflow has not fallen by 1% for this many
+          // samples while the density weight grew 8x past the least-overflow
+          // sample. More weight only spreads the cells further.
+          if (o.runaway_plateau_samples > 0) {
+            if (r.overflow < .99 * plateau_overflow) {
+              plateau_overflow = r.overflow;
+              plateau_samples = 0;
+            } else if (++plateau_samples >= o.runaway_plateau_samples &&
+                       least_iteration && best_feasible_x.empty() &&
+                       excess > o.stop_overflow &&
+                       density_weight > 8 * std::max(least_weight, 1e-12)) {
+              runaway = true;
+            }
           }
         }
         if (keep_feasible && !pin_timing_seen && opacity_settled &&

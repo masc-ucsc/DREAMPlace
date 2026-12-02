@@ -549,6 +549,15 @@ struct Options {
          routability_macro_range = 2; // range in bins
   bool routability_charge_compensation =
       true; // false replays the earlier R4 charge model
+  // With charge compensation, fixed bodies carry at least the free core's
+  // charge level (inflated cell area over free area) instead of
+  // target/inflation, so they cannot become potential wells that pull cells
+  // into macros. False is bit-identical.
+  bool routability_fixed_charge_level = false;
+  // Static solves: stop a density plateau and return the least-overflow
+  // sample when the overflow has not fallen by 1% for this many 20-iteration
+  // samples while the density weight grew 8x past that sample. Zero is off.
+  int runaway_plateau_samples = 0;
   std::function<void(const GpSample &)> progress_observer;
   double wirelength_gamma_end = 0.05; // final/initial smoothing ratio
   // Start a bounded refinement at the existing final smoothing scale. One
