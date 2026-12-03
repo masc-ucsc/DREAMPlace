@@ -421,7 +421,10 @@ static RudyResult obstacle_rudy_impl(const Design &d, const RudyOptions &o,
       if (impossible)
         break;
     }
-    if (impossible || free_area(box) <= 0) {
+    // free_area(box) fills overlap/component_area for the box's bins; the final deposit on the box reuses them when no
+    // channel deposit overwrote them in between (the same values a second call computes).
+    double box_area = 0;
+    if (impossible || (box_area = free_area(box)) <= 0) {
       mark(n, 2);
       continue;
     }
@@ -451,8 +454,8 @@ static RudyResult obstacle_rudy_impl(const Design &d, const RudyOptions &o,
     r.detour_wirelength += weight * 2 * (extra_x + extra_y);
     if (snapshot)
       snapshot->nets[n].detour = weight * 2 * (extra_x + extra_y);
-    auto deposit = [&](Rect region, double horizontal, double vertical) {
-      const double area = free_area(region);
+    auto deposit = [&](Rect region, double horizontal, double vertical, double known_area = -1) {
+      const double area = known_area >= 0 ? known_area : free_area(region);
       if (area <= 0)
         return false;
       bins(region, [&](int k) {
@@ -486,7 +489,7 @@ static RudyResult obstacle_rudy_impl(const Design &d, const RudyOptions &o,
       } else
         impossible = true;
     }
-    deposit(box, horizontal, vertical);
+    deposit(box, horizontal, vertical, channels.empty() ? box_area : -1);
     if (impossible)
       mark(n, 2);
   }

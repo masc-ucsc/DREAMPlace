@@ -26,7 +26,6 @@
 #define DREAMPLACE_MACRO_LEGALIZE_SP_LEGALIZE_H
 
 #include <algorithm>
-#include <chrono>
 #include <cmath>
 #include <limits>
 #include <numeric>
@@ -130,10 +129,15 @@ inline SequencePairResult sequencePairEvaluate(const std::vector<SequencePairNod
   return out;
 }
 
+/// Work budget of one anneal, in node-pair comparisons (one evaluation of n nodes costs ~n^2). A count, never a
+/// clock: the old 3 s wall cap made the legal pose depend on machine load (retired 2026-12-02). Reference: 3 s at the
+/// ~5 ns per pair measured for sequencePairEvaluate (n = 21..400, gcc -O2, 2026-12-02), so every set the old cap
+/// never stopped (n <= ~55: 200,000 moves or fewer at 50 nodes) runs the same moves as before.
+constexpr double kSequencePairWorkPairs = 6e8;
+
 /// Anneal a sequence pair for `nodes`. Returns the best result found (overflow 0 means legal).
 inline SequencePairResult sequencePairAnneal(const std::vector<SequencePairNode>& nodes, double xl, double yl,
-                                             double xh, double yh, double site, double row,
-                                             double seconds = 3.0, unsigned seed = 1) {
+                                             double xh, double yh, double site, double row, unsigned seed = 1) {
   const int n = int(nodes.size());
   std::vector<int> gp(n), gm(n);
   std::iota(gp.begin(), gp.end(), 0);
@@ -177,14 +181,12 @@ inline SequencePairResult sequencePairAnneal(const std::vector<SequencePairNode>
     }
   }
   const double t0 = ups ? uphill / ups : 1.0, t_end = t0 * 1e-4;
-  const long moves = std::clamp<long>(long(n) * 4000, 20000, 400000);
-  const auto start = std::chrono::steady_clock::now();
+  const long moves = std::max<long>(
+      1, std::min<long>(std::clamp<long>(long(n) * 4000, 20000, 400000),
+                        long(kSequencePairWorkPairs / std::max(1.0, double(n) * double(n)))));
   double t = t0;
   const double cool = std::pow(t_end / t0, 1.0 / double(moves));
   for (long it = 0; it < moves; ++it, t *= cool) {
-    if ((it & 255) == 0 &&
-        std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() > seconds)
-      break;
     auto p = gp, m = gm;
     move(p, m);
     const auto r = sequencePairEvaluate(nodes, p, m, xl, yl, xh, yh, site, row);
@@ -207,7 +209,7 @@ inline SequencePairResult sequencePairAnneal(const std::vector<SequencePairNode>
 /// Writes db.x/db.y of the movable macros only when a legal pose was found.
 template <typename T>
 bool spLegalizeLauncher(const LegalizationDB<T>& db, const std::vector<int>& macros,
-                        const std::vector<int>& fixed_macros, double seconds = 3.0) {
+                        const std::vector<int>& fixed_macros) {
   if (macros.empty()) return true;
   if (macros.size() > 400) return false;  // O(n^2) scoring: dense macro arrays need another packer
   std::vector<SequencePairNode> nodes;
@@ -235,7 +237,7 @@ bool spLegalizeLauncher(const LegalizationDB<T>& db, const std::vector<int>& mac
     s.pinned = true;
     nodes.push_back(s);
   }
-  const auto r = sequencePairAnneal(nodes, db.xl, db.yl, db.xh, db.yh, db.site_width, db.row_height, seconds);
+  const auto r = sequencePairAnneal(nodes, db.xl, db.yl, db.xh, db.yh, db.site_width, db.row_height);
   // a warning: the fallback ran because the Hannan search and the LPs failed
   dreamplacePrint(r.overflow > 0 ? kERROR : kWARN,
                   "Sequence-pair macro legalization (fallback): %lu macros, %lu obstacles, overflow %g, displacement %g\n",

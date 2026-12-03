@@ -91,69 +91,191 @@ int select_gp_trial(const std::vector<GpTrialScore> &scores,
 }
 namespace {
 // Pairwise short-range repulsion between movable standard cells (Options::cell_repulsion_*): discs of the cells'
-// own area, interacting within reach * (r_i + r_j); energy sum of depth^2, gradient into gx/gy. Neighbours by a
-// uniform hash grid, so the cost is linear in the cells. Returns the sum of |gradient|.
+// own area, interacting within reach * (r_i + r_j); energy sum of depth^2, gradient into gx/gy. Returns the sum of
+// |gradient|.
+//
+// The pair order (and so every floating-point sum) is that of a uniform grid of buckets 2 * rmax wide visited
+// bucket by bucket (3x3 around the cell's bucket, x outer, y inner; ascending index inside a bucket). The search
+// itself uses a dense grid sized by the 99th percentile radius, so one wide (inflated) cell does not make every
+// bucket hold hundreds of cells; the few cells wider than that bucket (and their pairs) are found separately, and
+// each cell's partners are then visited in the reference order: the result does not depend on the search grid.
 double cell_repulsion_gradient(const Design &d, double reach, std::vector<double> &gx,
                                std::vector<double> &gy) {
   const int n = d.num_movable;
   gx.assign(n, 0);
   gy.assign(n, 0);
   std::vector<double> r(n, 0);
+  std::vector<double> active_r;
   double rmax = 0;
   for (int i = 0; i < n; ++i) {
     if (!d.node_macro.empty() && d.node_macro[i])
       continue;
     r[i] = reach * std::sqrt(d.node_size_x[i] * d.node_size_y[i] / std::numbers::pi);
     rmax = std::max(rmax, r[i]);
+    if (r[i] > 0)
+      active_r.push_back(r[i]);
   }
   if (rmax <= 0)
     return 0;
-  const double cell = 2 * rmax;
-  std::unordered_map<std::int64_t, std::vector<int>> grid;
-  const auto key = [](std::int64_t a, std::int64_t b) { return (a << 32) ^ (b & 0xffffffff); };
+  const double ref_cell = 2 * rmax;  // the reference bucket width (pair order)
   std::vector<double> cx(n), cy(n);
+  std::vector<std::int64_t> ox(n), oy(n);  // reference bucket of each cell
+  double xmin = std::numeric_limits<double>::infinity(), ymin = xmin, xmax = -xmin, ymax = -xmin;
   for (int i = 0; i < n; ++i) {
     if (r[i] <= 0)
       continue;
     cx[i] = d.node_x[i] + d.node_size_x[i] / 2;
     cy[i] = d.node_y[i] + d.node_size_y[i] / 2;
-    grid[key(std::int64_t(std::floor(cx[i] / cell)), std::int64_t(std::floor(cy[i] / cell)))].push_back(i);
+    ox[i] = std::int64_t(std::floor(cx[i] / ref_cell));
+    oy[i] = std::int64_t(std::floor(cy[i] / ref_cell));
+    xmin = std::min(xmin, cx[i]);
+    xmax = std::max(xmax, cx[i]);
+    ymin = std::min(ymin, cy[i]);
+    ymax = std::max(ymax, cy[i]);
   }
-  double force = 0;
+  // Search bucket width: 2 * the 99th percentile radius, widened if the dense grid would exceed ~8 buckets a cell.
+  const size_t q = std::min(active_r.size() - 1, size_t(0.99 * double(active_r.size())));
+  std::nth_element(active_r.begin(), active_r.begin() + q, active_r.end());
+  double cell = std::min(ref_cell, 2 * active_r[q]);
+  const auto span = [&](double lo, double hi, double w) {
+    return std::int64_t(std::floor(hi / w)) - std::int64_t(std::floor(lo / w)) + 1;
+  };
+  const double max_buckets = 8.0 * double(active_r.size()) + 1024;
+  while (cell < ref_cell && double(span(xmin, xmax, cell)) * double(span(ymin, ymax, cell)) > max_buckets)
+    cell = std::min(ref_cell, cell * 1.5);
+  const bool reference_grid = cell == ref_cell;  // the search grid is the reference one: no reordering
+  const std::int64_t gx0 = std::int64_t(std::floor(xmin / cell)), gy0 = std::int64_t(std::floor(ymin / cell));
+  const std::int64_t nbx = span(xmin, xmax, cell), nby = span(ymin, ymax, cell);
+  const auto bucket_x = [&](int i) { return std::int64_t(std::floor(cx[i] / cell)) - gx0; };
+  const auto bucket_y = [&](int i) { return std::int64_t(std::floor(cy[i] / cell)) - gy0; };
+  // Small cells (r <= cell / 2) in the dense grid (CSR, ascending index per bucket); larger ones apart.
+  double small_rmax = 0;
+  std::vector<int> large;
+  std::vector<std::int64_t> head(size_t(nbx * nby) + 1, 0);
+  std::vector<std::int64_t> bucket(n, -1);
   for (int i = 0; i < n; ++i) {
     if (r[i] <= 0)
       continue;
-    const auto bx = std::int64_t(std::floor(cx[i] / cell)), by = std::int64_t(std::floor(cy[i] / cell));
-    for (std::int64_t ax = bx - 1; ax <= bx + 1; ++ax) {
-      for (std::int64_t ay = by - 1; ay <= by + 1; ++ay) {
-        const auto it = grid.find(key(ax, ay));
-        if (it == grid.end())
-          continue;
-        for (const int j : it->second) {
-          if (j <= i)
-            continue;
-          double dx = cx[i] - cx[j], dy = cy[i] - cy[j];
-          const double dist = std::hypot(dx, dy), depth = r[i] + r[j] - dist;
-          if (depth <= 0)
-            continue;
-          if (dist > 0) {
-            dx /= dist;
-            dy /= dist;
-          } else {  // exactly stacked: a deterministic direction, equal and opposite
-            const std::uint64_t h = (std::uint64_t(i) + 1) * 0x9e3779b97f4a7c15ULL ^ (std::uint64_t(j) + 1) * 0xbf58476d1ce4e5b9ULL;
-            const double angle = 2 * std::numbers::pi * double(h % 1024) / 1024;
-            dx = std::cos(angle);
-            dy = std::sin(angle);
-          }
-          const double s = -2 * depth;
-          gx[i] += s * dx;
-          gy[i] += s * dy;
-          gx[j] -= s * dx;
-          gy[j] -= s * dy;
+    if (2 * r[i] > cell) {
+      large.push_back(i);
+      continue;
+    }
+    small_rmax = std::max(small_rmax, r[i]);
+    bucket[i] = bucket_x(i) * nby + bucket_y(i);
+    ++head[size_t(bucket[i]) + 1];
+  }
+  for (size_t b = 1; b < head.size(); ++b)
+    head[b] += head[b - 1];
+  std::vector<int> items(size_t(head.back()));
+  {
+    std::vector<std::int64_t> fill(head.begin(), head.end() - 1);
+    for (int i = 0; i < n; ++i)
+      if (bucket[i] >= 0)
+        items[size_t(fill[size_t(bucket[i])]++)] = i;
+  }
+  // depth > 0 exactly as the gradient loop computes it; a squared-distance test with slack rejects most pairs first.
+  // Returns the center distance of an overlapping pair (the gradient reuses it: hypot is symmetric in the sign of
+  // its arguments, so either order of the pair gives the same bits), or -1.
+  const auto overlaps = [&](int i, int j) {
+    const double dx = cx[i] - cx[j], dy = cy[i] - cy[j], reach2 = (r[i] + r[j]) * (r[i] + r[j]);
+    if (dx * dx + dy * dy > reach2 * (1 + 1e-9))
+      return -1.;
+    const double dist = std::hypot(dx, dy);
+    return r[i] + r[j] - dist > 0 ? dist : -1.;
+  };
+  // Pairs with a large cell, as (lower index, higher index, distance).
+  struct Extra {
+    int i, j;
+    double dist;
+    bool operator<(const Extra &o) const { return i != o.i ? i < o.i : j < o.j; }
+  };
+  std::vector<Extra> extra;
+  for (const int l : large) {
+    const std::int64_t k = std::int64_t(std::floor((r[l] + small_rmax) / cell)) + 1;
+    const std::int64_t bx = bucket_x(l), by = bucket_y(l);
+    for (std::int64_t ax = std::max<std::int64_t>(0, bx - k); ax <= std::min(nbx - 1, bx + k); ++ax) {
+      for (std::int64_t ay = std::max<std::int64_t>(0, by - k); ay <= std::min(nby - 1, by + k); ++ay) {
+        const size_t b = size_t(ax * nby + ay);
+        for (std::int64_t t = head[b]; t < head[b + 1]; ++t) {
+          const int s = items[size_t(t)];
+          if (const double dist = overlaps(l, s); dist >= 0)
+            extra.push_back({std::min(l, s), std::max(l, s), dist});
         }
       }
     }
   }
+  if (large.size() > 1) {  // large with large: buckets of the reference width, 3x3
+    std::unordered_map<std::int64_t, std::vector<int>> coarse;
+    const auto key = [](std::int64_t a, std::int64_t b) { return (a << 32) ^ (b & 0xffffffff); };
+    for (const int l : large)
+      coarse[key(ox[l], oy[l])].push_back(l);
+    for (const int l : large)
+      for (std::int64_t ax = ox[l] - 1; ax <= ox[l] + 1; ++ax)
+        for (std::int64_t ay = oy[l] - 1; ay <= oy[l] + 1; ++ay) {
+          const auto it = coarse.find(key(ax, ay));
+          if (it == coarse.end())
+            continue;
+          for (const int m : it->second)
+            if (m > l)
+              if (const double dist = overlaps(l, m); dist >= 0)
+                extra.push_back({l, m, dist});
+        }
+  }
+  std::sort(extra.begin(), extra.end());
+  size_t next_extra = 0;
+  struct Partner {
+    int slot, j;  // reference 3x3 slot, partner
+    double dist;
+    bool operator<(const Partner &o) const { return slot != o.slot ? slot < o.slot : j < o.j; }
+  };
+  std::vector<Partner> partners;
+  for (int i = 0; i < n; ++i) {
+    if (r[i] <= 0)
+      continue;
+    partners.clear();
+    if (bucket[i] >= 0) {
+      const std::int64_t bx = bucket_x(i), by = bucket_y(i);
+      for (std::int64_t ax = std::max<std::int64_t>(0, bx - 1); ax <= std::min(nbx - 1, bx + 1); ++ax) {
+        for (std::int64_t ay = std::max<std::int64_t>(0, by - 1); ay <= std::min(nby - 1, by + 1); ++ay) {
+          const size_t b = size_t(ax * nby + ay);
+          for (std::int64_t t = head[b]; t < head[b + 1]; ++t) {
+            const int j = items[size_t(t)];
+            if (j > i)
+              if (const double dist = overlaps(i, j); dist >= 0)
+                partners.push_back({0, j, dist});
+          }
+        }
+      }
+    }
+    for (; next_extra < extra.size() && extra[next_extra].i == i; ++next_extra)
+      partners.push_back({0, extra[next_extra].j, extra[next_extra].dist});
+    if (!reference_grid || !large.empty()) {
+      for (auto &p : partners)
+        p.slot = int((ox[p.j] - ox[i] + 1) * 3 + (oy[p.j] - oy[i] + 1));
+      std::sort(partners.begin(), partners.end());
+    }
+    for (const auto &[slot, j, dist] : partners) {
+      double dx = cx[i] - cx[j], dy = cy[i] - cy[j];
+      const double depth = r[i] + r[j] - dist;
+      if (depth <= 0)
+        continue;
+      if (dist > 0) {
+        dx /= dist;
+        dy /= dist;
+      } else {  // exactly stacked: a deterministic direction, equal and opposite
+        const std::uint64_t h = (std::uint64_t(i) + 1) * 0x9e3779b97f4a7c15ULL ^ (std::uint64_t(j) + 1) * 0xbf58476d1ce4e5b9ULL;
+        const double angle = 2 * std::numbers::pi * double(h % 1024) / 1024;
+        dx = std::cos(angle);
+        dy = std::sin(angle);
+      }
+      const double s = -2 * depth;
+      gx[i] += s * dx;
+      gy[i] += s * dy;
+      gx[j] -= s * dx;
+      gy[j] -= s * dy;
+    }
+  }
+  double force = 0;
   for (int i = 0; i < n; ++i)
     force += std::abs(gx[i]) + std::abs(gy[i]);
   return force;

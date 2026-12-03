@@ -90,7 +90,7 @@ int main() {
   // Five 5x5 macros cannot fit a 10x10 core: overflow must be reported.
   std::vector<SequencePairNode> over(5);
   for (auto& n : over) n.w = n.h = 5;
-  if (DreamPlace::sequencePairAnneal(over, 0, 0, 10, 10, 1, 1, 0.2).overflow <= 0) {
+  if (DreamPlace::sequencePairAnneal(over, 0, 0, 10, 10, 1, 1).overflow <= 0) {
     std::cerr << "infeasible packing reported as legal\n";
     return 1;
   }
