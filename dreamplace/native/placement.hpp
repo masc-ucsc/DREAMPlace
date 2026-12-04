@@ -306,6 +306,15 @@ struct InteractUpdate {
   std::vector<CentroidTargetUpdate> centroid_targets;
   bool release_centroids = false;
   std::vector<MovablePosition> moves; // one-shot origins, never install a hold
+  // Fixed hard macros the host moved (node >= num_movable, node_macro set,
+  // no placement mask): physical lower-left origins, the body clamped into
+  // the core (its halo may hang over the edge). The body stays fixed at the
+  // new origin. Movable nodes keep their current positions and the solve goes
+  // on around the new obstacle; momentum, the convergence record and saved
+  // samples restart as for a pin, and a retained rollback checkpoint follows
+  // the move. A move the host makes during a GP trial is applied to the
+  // continuing solve, not the trial. fix_iterations is ignored.
+  std::vector<MovablePosition> fixed_moves;
 };
 struct RudyResult;
 enum class RouteModel { off, rudy, rsmt, automatic, external };

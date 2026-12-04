@@ -281,6 +281,146 @@ int main() {
       std::cout << "centroid 0 distance to target: plain " << d_plain << " dragged " << d_drag << "\n";
       check(d_drag < d_plain - 10);  // the group's members follow its dragged target
     }
+    // A fixed macro the host moves mid-solve: the cells keep their positions at
+    // that step and the following steps push them out of the new obstacle.
+    for (double halo : {0., 1.}) {
+      const int cells = 48, macro = cells, terminal = cells + 1;
+      const auto build = [&](double mx = 60, double my = 24) {
+        Design d;
+        d.layout = {0, 0, 80, 40, 1, 1};
+        d.num_movable = cells;
+        for (int i = 0; i < cells; ++i) { // a block of cells on the left
+          d.node_x.push_back(12 + 2 * (i % 8));
+          d.node_y.push_back(12 + 2 * (i / 8));
+          d.node_size_x.push_back(2);
+          d.node_size_y.push_back(1);
+          d.node_macro.push_back(0);
+        }
+        d.node_x.insert(d.node_x.end(),
+                        {mx, 0}); // the fixed macro and a terminal
+        d.node_y.insert(d.node_y.end(), {my, 20});
+        d.node_size_x.insert(d.node_size_x.end(), {12, 0});
+        d.node_size_y.insert(d.node_size_y.end(), {10, 0});
+        d.node_macro.insert(d.node_macro.end(), {1, 0});
+        d.flat_net2pin_start = {0};
+        const auto net = [&](int a, int b) {
+          for (int node : {a, b}) {
+            d.flat_net2pin.push_back(int(d.pin2node.size()));
+            d.pin2node.push_back(node);
+          }
+          d.flat_net2pin_start.push_back(int(d.flat_net2pin.size()));
+        };
+        for (int i = 0; i + 1 < cells; ++i) {
+          net(i, i + 1);
+        }
+        net(0, terminal);
+        net(cells - 1, macro);
+        d.pin_offset_x.assign(d.pin2node.size(), 0);
+        d.pin_offset_y.assign(d.pin2node.size(), 0);
+        if (halo > 0) {
+          d.node_halo_x.assign(d.node_x.size(), 0);
+          d.node_halo_y.assign(d.node_x.size(), 0);
+          d.node_halo_x[macro] = d.node_halo_y[macro] = halo;
+        }
+        d.build_maps();
+        return d;
+      };
+      Options om;
+      om.max_iterations = om.schedule_iterations = 300;
+      om.legalize = om.detailed_place = false;
+      om.bins_x = om.bins_y = 16;
+      om.stop_overflow = 0;
+      om.interact_interval = 1;
+      const double tx = 14, ty = 12; // on top of the cells
+      const auto covered = [&](const double *x, const double *y) {
+        double area = 0;
+        for (int i = 0; i < cells; ++i) {
+          area +=
+              std::max(0., std::min(tx + 12, x[i] + 2) - std::max(tx, x[i])) *
+              std::max(0., std::min(ty + 10, y[i] + 1) - std::max(ty, y[i]));
+        }
+        return area;
+      };
+      auto reference = build();
+      om.interact = [](const InteractView &) { return InteractUpdate{}; };
+      place(reference, om);
+      // A move to the pose the macro already has changes nothing.
+      auto same = build();
+      om.interact = [&](const InteractView &v) {
+        InteractUpdate u;
+        if (v.iteration == 30) {
+          u.fixed_moves = {{macro, 60, 24, 0}};
+        }
+        return u;
+      };
+      place(same, om);
+      check(same.node_x == reference.node_x && same.node_y == reference.node_y);
+      // ... also at the core corner, where its halo hangs over the edge.
+      auto corner_reference = build(68, 30), corner = build(68, 30);
+      om.interact = [](const InteractView &) { return InteractUpdate{}; };
+      place(corner_reference, om);
+      om.interact = [&](const InteractView &v) {
+        InteractUpdate u;
+        if (v.iteration == 30) {
+          u.fixed_moves = {{macro, 68, 30, 0}};
+        }
+        return u;
+      };
+      place(corner, om);
+      check(corner.node_x == corner_reference.node_x &&
+            corner.node_y == corner_reference.node_y);
+      auto d = build();
+      std::vector<double> at_move;
+      double covered_at_move = 0, step = 0;
+      om.interact = [&](const InteractView &v) {
+        InteractUpdate u;
+        if (v.iteration == 30 && !v.finishing) {
+          at_move.assign(v.x, v.x + cells);
+          at_move.insert(at_move.end(), v.y, v.y + cells);
+          covered_at_move = covered(v.x, v.y);
+          check(v.design->node_x[macro] == 60 && v.design->node_y[macro] == 24);
+          u.fixed_moves = {{macro, tx, ty, 0}};
+        } else if (v.iteration == 31 && !v.finishing) {
+          // The host sees the body where it put it; the cells did one ordinary
+          // step from where they were.
+          check(v.design->node_x[macro] == tx && v.design->node_y[macro] == ty);
+          for (int i = 0; i < cells; ++i) {
+            step = std::max(step, std::hypot(v.x[i] - at_move[i],
+                                             v.y[i] - at_move[cells + i]));
+          }
+        }
+        return u;
+      };
+      place(d, om);
+      const double covered_end = covered(d.node_x.data(), d.node_y.data());
+      std::cout << "fixed macro move (halo " << halo << "): covered "
+                << covered_at_move << " -> " << covered_end << ", first step "
+                << step << "\n";
+      check(d.node_x[macro] == tx && d.node_y[macro] == ty);
+      check(!at_move.empty() && covered_at_move > 20 &&
+            covered_end < covered_at_move / 4 && step < 8);
+      // Only a fixed hard macro can be moved this way.
+      for (int node : {0, terminal}) {
+        auto bad = build();
+        om.interact = [&](const InteractView &v) {
+          InteractUpdate u;
+          if (v.first) {
+            u.fixed_moves = {{node, 30, 20, 0}};
+          }
+          return u;
+        };
+        const auto before = bad;
+        bool refused = false;
+        try {
+          place(bad, om);
+        } catch (const std::invalid_argument &) {
+          refused = true;
+        }
+        // Refused before anything of the host's design was written.
+        check(refused && bad.node_x == before.node_x &&
+              bad.node_y == before.node_y);
+      }
+    }
     std::cout << "interact smoke ok\n";
   } catch (const std::exception &e) {
     std::cerr << e.what() << "\n";

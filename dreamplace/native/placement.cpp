@@ -1,8 +1,6 @@
 // BSD-3-Clause. See LICENSE.
 #include "dreamplace/native/placement.hpp"
 
-#include <numbers>
-#include <unordered_map>
 #include <algorithm>
 #include <bit>
 #include <chrono>
@@ -10,12 +8,15 @@
 #include <future>
 #include <limits>
 #include <map>
+#include <mutex>
+#include <numbers>
 #include <numeric>
 #include <random>
 #include <set>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
+#include <unordered_map>
 
 #include "dreamplace/native/local_density.hpp"
 #include "dreamplace/native/magnet.hpp"
@@ -1876,6 +1877,30 @@ Result place(Design &design, const Options &options, GpState *state,
             pin.y -=
                 halo(design.node_halo_y, pin.node, design.layout.row_height);
           }
+        for (auto &pin : update.fixed_moves) {
+          // Checked here as the solver checks it: the host's reference design
+          // is written below, and a refused move must leave it as it was.
+          require(pin.node >= design.num_movable &&
+                      pin.node < count(design.node_x.size()) &&
+                      !design.node_macro.empty() &&
+                      design.node_macro[pin.node] &&
+                      design.placement_mask(pin.node) == PlacementMask::none &&
+                      finite(pin.x) && finite(pin.y),
+                  "invalid interactive fixed macro move");
+          // The physical body stays inside the core; its halo may hang over
+          // the edge, as it may for any fixed node. The host's reference
+          // design shows the origin the solver holds: the same sum unpad()
+          // returns at the end.
+          const auto &l = design.layout;
+          const double px = std::clamp(
+              pin.x, l.xl, std::max(l.xl, l.xh - design.node_size_x[pin.node]));
+          const double py = std::clamp(
+              pin.y, l.yl, std::max(l.yl, l.yh - design.node_size_y[pin.node]));
+          design.node_x[pin.node] = px;
+          design.node_y[pin.node] = py;
+          pin.x = px - halo(design.node_halo_x, pin.node, l.site_width);
+          pin.y = py - halo(design.node_halo_y, pin.node, l.row_height);
+        }
         return update;
       };
     }
@@ -3190,6 +3215,11 @@ Result place(Design &design, const Options &options, GpState *state,
       double effective_filler_area = 0;
     };
     std::optional<RetainedCheckpoint> retained_checkpoint;
+    // A GP trial is a what-if on a copy: it holds what the host pins, but a
+    // fixed macro the host moves meanwhile belongs to the solve that goes on.
+    // The trials of a round have ended before this is read again.
+    std::vector<MovablePosition> trial_fixed_moves;
+    std::mutex trial_fixed_mutex;
     int restored_selection = 0;
     GpTrialTuning tuning = o.trial_tuning.value_or(
         GpTrialTuning{1, o.vanished_memory ? o.vanished_memory_local_floor
@@ -3268,7 +3298,12 @@ Result place(Design &design, const Options &options, GpState *state,
         }
         view.optimizer_identity = h.value ? h.value : 1;
       }
-      const auto update = o.interact(view);
+      auto update = o.interact(view);
+      // Fixed macros the host moved while a GP trial held the callback.
+      update.fixed_moves.insert(update.fixed_moves.begin(),
+                                trial_fixed_moves.begin(),
+                                trial_fixed_moves.end());
+      trial_fixed_moves.clear();
       bool changed = false;
       const bool moving_parents = o.centroid_parent_weight > 0 && interact_orig_targets.empty();
       if (update.release_centroids && !moving_parents) {
@@ -3309,6 +3344,71 @@ Result place(Design &design, const Options &options, GpState *state,
           x[i] = d.node_x[i] = model.node_x[i] = px;
           y[i] = d.node_y[i] = model.node_y[i] = py;
         }
+      bool fixed_moved = false;
+      for (const auto &pin : update.fixed_moves) {
+        const int i = pin.node;
+        require(i >= d.num_movable && i < original && !d.node_macro.empty() &&
+                    d.node_macro[i] &&
+                    d.placement_mask(i) == PlacementMask::none &&
+                    finite(pin.x) && finite(pin.y),
+                "invalid interactive fixed macro move");
+        // The physical body inside the core: a halo pad may hang over it.
+        const double pad_x = d.node_pad_x.empty() ? 0 : d.node_pad_x[i];
+        const double pad_y = d.node_pad_y.empty() ? 0 : d.node_pad_y[i];
+        const double px =
+            std::clamp(pin.x, l.xl - pad_x,
+                       std::max(l.xl - pad_x, l.xh - d.node_size_x[i] + pad_x));
+        const double py =
+            std::clamp(pin.y, l.yl - pad_y,
+                       std::max(l.yl - pad_y, l.yh - d.node_size_y[i] + pad_y));
+        if (x[i] == px && y[i] == py) {
+          continue;
+        }
+        // Capacity accounting counts the part of a fixed body inside the core.
+        const auto inside = [&](double nx, double ny) {
+          return std::max(0., std::min(l.xh, nx + d.node_size_x[i]) -
+                                  std::max(l.xl, nx)) *
+                 std::max(0., std::min(l.yh, ny + d.node_size_y[i]) -
+                                  std::max(l.yl, ny));
+        };
+        const double delta = inside(px, py) - inside(x[i], y[i]);
+        fixed_area += delta;
+        fixed_macro_area += delta;
+        x[i] = prev_x[i] = old_ex[i] = d.node_x[i] = model.node_x[i] = px;
+        y[i] = prev_y[i] = old_ey[i] = d.node_y[i] = model.node_y[i] = py;
+        if (retained_checkpoint) {
+          // A rollback returns the cells to the retained pose, never the
+          // obstacle to the place the host took it from.
+          auto &saved = *retained_checkpoint;
+          for (auto *xs : {&saved.design.node_x, &saved.model.node_x,
+                           &saved.state.physical.node_x, &saved.state.x,
+                           &saved.state.prev_x, &saved.state.old_ex}) {
+            xs->at(i) = px;
+          }
+          for (auto *ys : {&saved.design.node_y, &saved.model.node_y,
+                           &saved.state.physical.node_y, &saved.state.y,
+                           &saved.state.prev_y, &saved.state.old_ey}) {
+            ys->at(i) = py;
+          }
+        }
+        fixed_moved = changed = true;
+      }
+      if (fixed_moved) {
+        // Everything measured against the old obstacle is stale: the local
+        // capacity maps, and every saved pose of the cells around it.
+        if (local_density) {
+          local_density = std::make_unique<detail::LocalDensity>(
+              model, o.local_density_bins, o.local_density_range, local_target,
+              o.num_threads);
+        }
+        rebuild_macro_cell_density();
+        reservation_map_dirty = true;
+        forget_feasible();
+        least_x.clear();
+        least_y.clear();
+        least_overflow = std::numeric_limits<double>::infinity();
+        least_iteration = 0;
+      }
       if (changed || (finishing && update.extend > 0)) {
         invalidate_external_route();
         t = 1;
@@ -3435,6 +3535,20 @@ Result place(Design &design, const Options &options, GpState *state,
           child.progress_observer = {};
           child.trial_timing = {};
           child.trial_observer = {};
+          if (o.interact) {
+            child.interact = [&trial_fixed_moves, &trial_fixed_mutex,
+                              host = o.interact](const InteractView &view) {
+              auto update = host(view);
+              if (!update.fixed_moves.empty()) {
+                std::lock_guard lock(trial_fixed_mutex);
+                trial_fixed_moves.insert(trial_fixed_moves.end(),
+                                         update.fixed_moves.begin(),
+                                         update.fixed_moves.end());
+                update.fixed_moves.clear();
+              }
+              return update;
+            };
+          }
           child.num_threads = parallel_trials
                                   ? o.num_threads / int(sample.settings.size())
                                   : o.num_threads;
