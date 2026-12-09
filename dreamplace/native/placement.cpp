@@ -2287,6 +2287,30 @@ Result place(Design &design, const Options &options, GpState *state,
   }
   bool reservation_accounting =
       warm ? state->reservation_accounting : !d.density_reservations.empty();
+  // Owners, rectangle overlap and virtual area stay fixed between reservation
+  // edits. Only materialized cells change their charge during inflation.
+  std::optional<ReservationCharge> fixed_reservation_charge;
+  std::vector<size_t> materialized_reservations;
+  const auto current_reservation_charge = [&](const std::vector<double> &inflation) {
+    if (!fixed_reservation_charge) {
+      fixed_reservation_charge = reservation_charge(d);
+      materialized_reservations.clear();
+      for (const auto &reservation : d.density_reservations)
+        if (reservation.materialized_node >= 0)
+          materialized_reservations.push_back(reservation.materialized_node);
+    }
+    auto charge = *fixed_reservation_charge;
+    charge.materialized_area = 0;
+    for (size_t node : materialized_reservations) {
+      require(inflation.empty() ||
+                  (node < inflation.size() && std::isfinite(inflation[node]) &&
+                   inflation[node] >= 1),
+              "invalid reservation inflation");
+      charge.materialized_area += d.node_size_x[node] * d.node_size_y[node] *
+                                  (inflation.empty() ? 1 : inflation[node]);
+    }
+    return charge;
+  };
   double filler_rounding_loss = 0;
   const auto gp_start = std::chrono::steady_clock::now();
   if (d.num_movable && o.max_iterations) {
@@ -3886,7 +3910,7 @@ Result place(Design &design, const Options &options, GpState *state,
       const auto apply_reservation_fillers = [&](double current_target) {
         require(o.add_fillers,
                 "density reservations require enabled filler accounting");
-        const auto charge = reservation_charge(d, inflation);
+        const auto charge = current_reservation_charge(inflation);
         const double budget =
             filler_budget(current_target, charge.materialized_area);
         const double effective = detail::reservation_filler_area(
@@ -4917,6 +4941,7 @@ Result place(Design &design, const Options &options, GpState *state,
           }
           candidate.build_maps();
           d = std::move(candidate);
+          fixed_reservation_charge.reset();
           original = size;
           movable_holds.assign(d.num_movable, 0);
           interact_pins = std::move(new_pins);
@@ -5030,6 +5055,8 @@ Result place(Design &design, const Options &options, GpState *state,
             d.net_weights = candidate.net_weights;
             d.pin_timing = candidate.pin_timing;
             d.density_reservations = candidate.density_reservations;
+            if (reservations_changed)
+              fixed_reservation_charge.reset();
             pin_timing_seen =
                 pin_timing_seen || (d.pin_timing && d.pin_timing->enabled());
             if (pin_timing_changed || reservations_changed) {
@@ -5261,7 +5288,7 @@ Result place(Design &design, const Options &options, GpState *state,
             transparent ? 0 : exclusion_scale;
         r.history.back().local_density_weight = local_weight;
         r.history.back().pin_timing_cost = pin_timing_cost;
-        const auto sampled_charge = reservation_charge(d, inflation);
+        const auto sampled_charge = current_reservation_charge(inflation);
         r.history.back().reserved_area = sampled_charge.virtual_area;
         r.history.back().materialized_reserved_area =
             sampled_charge.materialized_area;
