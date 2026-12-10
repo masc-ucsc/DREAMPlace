@@ -295,7 +295,15 @@ struct CentroidTargetUpdate {
   int group = -1;
   double x = 0, y = 0;
 };
+// A movable node's new origin box (Design::node_boxes, physical lower-left origins). The host sends it when the user
+// moves a fenced node elsewhere on purpose: the box applies before the moves and pins of the same update, so the
+// drop is taken instead of being clamped to the old box. Ignored when the design has no node boxes.
+struct NodeBoxUpdate {
+  int node = 0;
+  PositionBox box;
+};
 struct InteractUpdate {
+  std::vector<NodeBoxUpdate> boxes;  // applied first
   std::vector<MovablePosition> pins; // fix_iterations ignored: held until released
   std::vector<int> releases;
   int extend = 0; // only honored when view.finishing; stop rules wait for it

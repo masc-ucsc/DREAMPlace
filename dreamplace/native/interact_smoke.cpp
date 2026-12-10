@@ -421,6 +421,34 @@ int main() {
               bad.node_y == before.node_y);
       }
     }
+    // A fenced movable macro (node_boxes) held outside its box is clamped to the box; the same hold with a box
+    // update in the same InteractUpdate (the user re-homed it) lands where it was put, also with a halo.
+    for (const double h : {0., 1.}) {
+      const auto fenced_hold = [&](bool rehome) {
+        auto d = fixture();
+        d.node_halo_x = d.node_halo_y = {0, 0, 0, h, 0, 0};
+        d.node_boxes.assign(d.node_x.size(), {0, 0, 80, 40});
+        d.node_boxes[3] = {30, 10, 40, 30};  // the macro's chunk
+        auto opts = base();
+        opts.interact_interval = 1;
+        opts.interact = [&](const InteractView &v) {
+          InteractUpdate u;
+          if (v.iteration == 10 && !v.finishing) {
+            if (rehome) {
+              u.boxes = {{3, {50, 10, 70, 30}}};
+            }
+            u.pins = {{3, 60, 20, 0}};
+          }
+          return u;
+        };
+        place(d, opts);
+        return std::pair{d.node_x[3], d.node_y[3]};
+      };
+      const auto [cx, cy] = fenced_hold(false);
+      check(cx <= 40 + 1e-9 && cy >= 10 - 1e-9 && cy <= 30 + 1e-9);
+      const auto [rx, ry] = fenced_hold(true);
+      check(std::abs(rx - 60) < 1e-9 && std::abs(ry - 20) < 1e-9);
+    }
     std::cout << "interact smoke ok\n";
   } catch (const std::exception &e) {
     std::cerr << e.what() << "\n";

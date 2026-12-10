@@ -1877,6 +1877,15 @@ Result place(Design &design, const Options &options, GpState *state,
             pin.y -=
                 halo(design.node_halo_y, pin.node, design.layout.row_height);
           }
+        for (auto &b : update.boxes) { // physical origin box -> padded, as the pins
+          require(b.node >= 0 && b.node < design.num_movable,
+                  "invalid interactive box index");
+          const double hx =
+              halo(design.node_halo_x, b.node, design.layout.site_width);
+          const double hy =
+              halo(design.node_halo_y, b.node, design.layout.row_height);
+          b.box = {b.box.xl - hx, b.box.yl - hy, b.box.xh - hx, b.box.yh - hy};
+        }
         for (auto &pin : update.fixed_moves) {
           // Checked here as the solver checks it: the host's reference design
           // is written below, and a refused move must leave it as it was.
@@ -3243,6 +3252,7 @@ Result place(Design &design, const Options &options, GpState *state,
     // fixed macro the host moves meanwhile belongs to the solve that goes on.
     // The trials of a round have ended before this is read again.
     std::vector<MovablePosition> trial_fixed_moves;
+    std::vector<NodeBoxUpdate> trial_boxes; // the trial applies them too
     std::mutex trial_fixed_mutex;
     int restored_selection = 0;
     GpTrialTuning tuning = o.trial_tuning.value_or(
@@ -3323,11 +3333,14 @@ Result place(Design &design, const Options &options, GpState *state,
         view.optimizer_identity = h.value ? h.value : 1;
       }
       auto update = o.interact(view);
-      // Fixed macros the host moved while a GP trial held the callback.
+      // Fixed macros the host moved, and boxes it changed, while a GP trial held the callback.
       update.fixed_moves.insert(update.fixed_moves.begin(),
                                 trial_fixed_moves.begin(),
                                 trial_fixed_moves.end());
       trial_fixed_moves.clear();
+      update.boxes.insert(update.boxes.begin(), trial_boxes.begin(),
+                          trial_boxes.end());
+      trial_boxes.clear();
       bool changed = false;
       const bool moving_parents = o.centroid_parent_weight > 0 && interact_orig_targets.empty();
       if (update.release_centroids && !moving_parents) {
@@ -3353,6 +3366,22 @@ Result place(Design &design, const Options &options, GpState *state,
         require(i >= 0 && i < d.num_movable, "invalid interactive release");
         changed |= interact_pins[i] != 0;
         interact_pins[i] = 0;
+      }
+      // A box first: the moves and pins below are projected into the new one.
+      for (const auto &b : update.boxes) {
+        const int i = b.node;
+        require(i >= 0 && i < d.num_movable && finite(b.box.xl) &&
+                    finite(b.box.yl) && finite(b.box.xh) &&
+                    finite(b.box.yh) && b.box.xl <= b.box.xh &&
+                    b.box.yl <= b.box.yh,
+                "invalid interactive box");
+        if (d.node_boxes.empty()) {
+          continue; // nothing bounds the node
+        }
+        auto &box = d.node_boxes[i];
+        changed |= box.xl != b.box.xl || box.yl != b.box.yl ||
+                   box.xh != b.box.xh || box.yh != b.box.yh;
+        box = b.box;
       }
       for (auto *positions : {&update.moves, &update.pins})
         for (const auto &pin : *positions) {
@@ -3560,15 +3589,19 @@ Result place(Design &design, const Options &options, GpState *state,
           child.trial_timing = {};
           child.trial_observer = {};
           if (o.interact) {
-            child.interact = [&trial_fixed_moves, &trial_fixed_mutex,
+            child.interact = [&trial_fixed_moves, &trial_boxes,
+                              &trial_fixed_mutex,
                               host = o.interact](const InteractView &view) {
               auto update = host(view);
-              if (!update.fixed_moves.empty()) {
+              if (!update.fixed_moves.empty() || !update.boxes.empty()) {
                 std::lock_guard lock(trial_fixed_mutex);
                 trial_fixed_moves.insert(trial_fixed_moves.end(),
                                          update.fixed_moves.begin(),
                                          update.fixed_moves.end());
                 update.fixed_moves.clear();
+                // a re-homed node: the solve that goes on takes the box too
+                trial_boxes.insert(trial_boxes.end(), update.boxes.begin(),
+                                   update.boxes.end());
               }
               return update;
             };
