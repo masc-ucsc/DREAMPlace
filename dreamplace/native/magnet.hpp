@@ -147,6 +147,17 @@ struct PreparedMagnetMerge {
   RigidMacroMap mapping;
   MacroMergeResult result;
 };
+// Stage-wide routing decisions survive a geometry contraction. The hold
+// counter and geometry-dependent utilization maps intentionally restart.
+// Field names match Result/GpState so the solver copies them uniformly.
+struct MagnetRouteProgress {
+  RouteModel model = RouteModel::rudy;
+  int probe_deadline = 0, route_switch_iteration = -1;
+  double route_switch_rudy = -1, route_switch_rsmt = -1;
+  bool route_probed = false;
+  double route_probe_overflow = -1;
+};
+
 // One lifetime across solver restarts. Only macro centers are sampled every
 // iteration; the cell-density grid is built at an eligible round boundary.
 class MagnetRuntime {
@@ -170,17 +181,7 @@ public:
   int groups = 0, round = 0;
   double filler_width = 0, filler_height = 0;
   bool density_initialized = false;
-  // Stage-wide routing decisions survive a geometry contraction. The hold
-  // counter and geometry-dependent utilization maps intentionally restart.
-  // Field names match Result/GpState so the solver copies them uniformly.
-  struct RouteProgress {
-    RouteModel model = RouteModel::rudy;
-    int probe_deadline = 0, route_switch_iteration = -1;
-    double route_switch_rudy = -1, route_switch_rsmt = -1;
-    bool route_probed = false;
-    double route_probe_overflow = -1;
-  };
-  std::optional<RouteProgress> routing;
+  std::optional<MagnetRouteProgress> routing;
 
   // Timing observations and the original density-continuation budget belong
   // to the macro stage. Geometry-dependent objective samples restart at each
