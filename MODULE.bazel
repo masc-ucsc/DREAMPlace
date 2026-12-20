@@ -31,7 +31,7 @@ http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "ht
 
 git_repository(
     name = "hhds",
-    commit = "b3048cc78477dff5ce5f2fca086449ba73203da6",
+    commit = "bec90d026abed563b6af0d50c2bd771b38a16024",
     remote = "https://github.com/masc-ucsc/hhds.git",
 )
 
