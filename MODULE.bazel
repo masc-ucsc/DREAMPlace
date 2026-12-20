@@ -3,10 +3,10 @@ module(
     version = "0.1.0",
 )
 
-bazel_dep(name = "rules_cc", version = "0.2.25")
-bazel_dep(name = "rapidjson", version = "1.1.0.bcr.20250205")
-bazel_dep(name = "platforms", version = "1.0.0")
-bazel_dep(name = "openmp", version = "21.1.5.bcr.3")
+bazel_dep(name = "rules_cc", version = "0.2.31")
+bazel_dep(name = "rapidjson", version = "1.1.0.bcr.20250205.1")
+bazel_dep(name = "platforms", version = "1.1.0")
+bazel_dep(name = "openmp", version = "21.1.5.bcr.4")
 bazel_dep(name = "coin-or-lemon", version = "1.3.1.bcr.1", repo_name = "dreamplace_lemon")
 
 # The registered :lemon target includes GLPK. Placement needs only graph
@@ -19,7 +19,7 @@ single_version_override(
     version = "1.3.1.bcr.1",
 )
 
-bazel_dep(name = "apple_support", version = "2.8.3", dev_dependency = True, repo_name = "build_bazel_apple_support")
+bazel_dep(name = "apple_support", version = "2.14.0", dev_dependency = True, repo_name = "build_bazel_apple_support")
 
 # Plain repositories match LiveHD's dependency model. Only the optional HHDS
 # adapter pulls these into its build; the placement library is independent.
@@ -31,13 +31,13 @@ http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "ht
 
 git_repository(
     name = "hhds",
-    commit = "c5b23e807677e6e8c855f840b72f6b5f6b8b3192",
+    commit = "2b35bbf2dde850cc37b475080ba9be42ff703e5b",
     remote = "https://github.com/masc-ucsc/hhds.git",
 )
 
 git_repository(
     name = "hlop",
-    commit = "b0a61425993d2b88ddea8eda614004090e5bd2c9",
+    commit = "307ea91c6c2242ea2165e28e0eb6578a14a84878",
     remote = "https://github.com/masc-ucsc/hlop.git",
 )
 
@@ -51,7 +51,7 @@ http_archive(
 
 http_archive(
     name = "iassert",
-    integrity = "sha256-sMOp2bzYfLhVMYfFoliGIXKHAi3bZpTVTSD+2oXjMp8=",
-    strip_prefix = "iassert-0460fbd8405a96b3615be425df9066eba835fcf0",
-    urls = ["https://github.com/masc-ucsc/iassert/archive/0460fbd8405a96b3615be425df9066eba835fcf0.zip"],
+    integrity = "sha256-UdXsrNh06QH6PoOAyTxlD1HDyj1g3oZyRJcnY4/4ed0=",
+    strip_prefix = "iassert-5ad1ddb96d9ecce9f5269ce4b89ef1fa6d727a39",
+    urls = ["https://github.com/masc-ucsc/iassert/archive/5ad1ddb96d9ecce9f5269ce4b89ef1fa6d727a39.zip"],
 )
