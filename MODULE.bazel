@@ -31,13 +31,13 @@ http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "ht
 
 git_repository(
     name = "hhds",
-    commit = "bec90d026abed563b6af0d50c2bd771b38a16024",
+    commit = "a6504bb35d6d9631ea4d68bf2116c89191925558",
     remote = "https://github.com/masc-ucsc/hhds.git",
 )
 
 git_repository(
     name = "hlop",
-    commit = "a45d07c0f13acdbf5a2cac01e9ebbf762545ec20",
+    commit = "a920e008a7855ca14cce8ddce31848cc47f15588",
     remote = "https://github.com/masc-ucsc/hlop.git",
 )
 
