@@ -23,7 +23,7 @@ bazel_dep(name = "apple_support", version = "2.14.0", dev_dependency = True, rep
 
 # Plain repositories match LiveHD's dependency model. Only the optional HHDS
 # adapter pulls these into its build; the placement library is independent.
-bazel_dep(name = "abseil-cpp", version = "20250814.2")
+bazel_dep(name = "abseil-cpp", version = "20260817.0")
 
 git_repository = use_repo_rule("@bazel_tools//tools/build_defs/repo:git.bzl", "git_repository")
 
@@ -31,13 +31,13 @@ http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "ht
 
 git_repository(
     name = "hhds",
-    commit = "1dbbf91e2c9bf72e85b566eb61a495f758018389",
+    commit = "b3048cc78477dff5ce5f2fca086449ba73203da6",
     remote = "https://github.com/masc-ucsc/hhds.git",
 )
 
 git_repository(
     name = "hlop",
-    commit = "307ea91c6c2242ea2165e28e0eb6578a14a84878",
+    commit = "a45d07c0f13acdbf5a2cac01e9ebbf762545ec20",
     remote = "https://github.com/masc-ucsc/hlop.git",
 )
 
