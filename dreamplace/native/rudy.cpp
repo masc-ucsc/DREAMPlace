@@ -50,9 +50,9 @@ void detail::accumulate_overflow(RudyResult &r) {
   }
 }
 namespace {
-// Standard-cell pin access (RudyOptions::cell_pin_capacity), added on top of
-// whichever wire model ran; the overflow summary follows each bin's new
-// max(horizontal, vertical, pin_utilization).
+// Standard-cell pins (RudyOptions::cell_pin_capacity) take their share of a bin
+// on top of whichever wire model ran; the overflow summary follows each bin's
+// new max(horizontal, vertical, pin_utilization).
 void add_cell_pins(const Design &d, const RudyOptions &o, RudyResult &r) {
   if (o.cell_pin_capacity <= 0)
     return;
@@ -76,9 +76,9 @@ void add_cell_pins(const Design &d, const RudyOptions &o, RudyResult &r) {
       continue;
     const double before =
         std::max({r.horizontal[k], r.vertical[k], r.pin_utilization[k]});
-    r.pin_utilization[k] += add[k];
-    const double after =
-        std::max({r.horizontal[k], r.vertical[k], r.pin_utilization[k]});
+    for (auto *use : {&r.horizontal, &r.vertical, &r.pin_utilization})
+      (*use)[k] += add[k];
+    const double after = before + add[k];
     if (!std::isfinite(after))
       throw std::invalid_argument("RUDY pin demand overflow");
     r.overflow += (std::max(0., after - 1) - std::max(0., before - 1)) / count;

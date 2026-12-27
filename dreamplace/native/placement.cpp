@@ -352,12 +352,15 @@ void copy_route_switch(To &to, const From &from) {
   to.route_switch_rsmt = from.route_switch_rsmt;
   to.route_probe_overflow = from.route_probe_overflow;
 }
-double placement_preconditioner(const Design &d, int i, double density_weight) {
+// `pin_pull`: detail::pin_timing_strength(d). A strong pull on a few nodes must
+// not set the common step length for all others.
+double placement_preconditioner(const Design &d, int i, double density_weight,
+                                const std::vector<double> &pin_pull) {
   const double degree =
       i < int(d.flat_node2pin_start.size()) - 1
           ? d.flat_node2pin_start[i + 1] - d.flat_node2pin_start[i]
           : 0;
-  return std::max(1., degree +
+  return std::max(1., degree + (pin_pull.empty() ? 0. : pin_pull[i]) +
                           density_weight * d.node_size_x[i] * d.node_size_y[i]);
 }
 void csr_check(const std::vector<int> &flat, const std::vector<int> &start,
@@ -793,6 +796,9 @@ bool post_density_restore_pays(double sample_excess, double sample_cost,
          sample_excess - last_excess <=
              stop_overflow * std::max(.5, last_cost / sample_cost - 1);
 }
+double density_price(double wirelength, double excess, double stop_overflow) {
+  return wirelength * std::max(1., excess / std::max(stop_overflow, 1e-12));
+}
 bool post_density_wirelength_drift(double sample_cost, double cost,
                                    bool iterate_feasible, bool stopping,
                                    double convergence_tolerance) {
@@ -809,10 +815,12 @@ macro_pull_forces(const Design &d, const std::vector<MacroPull> &pulls,
     return result;
   }
   result.reserve(pulls.size());
+  const auto pin_pull = pin_timing_strength(d);
   double reference = 0, minimum_reference = 0, length = 0;
   for (const auto &pull : pulls) {
     const int i = pull.node;
-    const double pre = placement_preconditioner(d, i, density_weight);
+    const double pre =
+        placement_preconditioner(d, i, density_weight, pin_pull);
     reference += (std::abs(wire.x[i] + density_weight * density.x[i]) +
                   std::abs(wire.y[i] + density_weight * density.y[i])) /
                  pre;
@@ -831,7 +839,7 @@ macro_pull_forces(const Design &d, const std::vector<MacroPull> &pulls,
     // Multiplying by pre cancels the optimizer's division.
     const double soft = std::max(1e-12, pull.length > 0 ? pull.length : length);
     const double scale = pull.weight * reference *
-                         placement_preconditioner(d, i, density_weight) /
+                         placement_preconditioner(d, i, density_weight, pin_pull) /
                          std::max(soft, std::hypot(dx, dy));
     result.push_back({i, scale * dx, scale * dy});
   }
@@ -2957,6 +2965,22 @@ Result place(Design &design, const Options &options, GpState *state,
     double least_hpwl = 0, least_weight = 0;
     int least_iteration = 0;
     bool runaway = false;
+    // The best trade of wirelength against density on the way. A density that
+    // stalls just above its target keeps raising the weight, which spreads all
+    // cells for the last percent (a small core around five memories: overflow
+    // 0.11 at 61k um HPWL, then 0.06 at 330k um). Once the iterate costs a
+    // quarter more than this sample under eight times its weight, stop and
+    // return the sample. Otherwise it only replaces a result that costs as much
+    // more. When the best trade meets the target, the drift from it is up to
+    // the post-density record below.
+    struct TradeSample {
+      std::vector<double> x, y;
+      double price = std::numeric_limits<double>::infinity();
+      double excess = 0, overflow = 0, density_weight = 0;
+      int iteration = 0;
+    } trade;
+    constexpr double overpriced_ratio = 1.25, overpriced_weight = 8;
+    bool overpriced = false;
     // runaway_plateau_samples: samples since the overflow last fell by 1%.
     double plateau_overflow = std::numeric_limits<double>::infinity();
     int plateau_samples = 0;
@@ -3330,7 +3354,8 @@ Result place(Design &design, const Options &options, GpState *state,
           h.fields(rsv.x, rsv.y, rsv.width, rsv.height, rsv.materialized_node);
         h.scalar(bool(d.pin_timing));
         if (const auto &p = d.pin_timing) {
-          h.fields(p->coefficient, p->maximum_gap_fraction, p->gap_pulls.size());
+          h.fields(p->coefficient, p->growth_distance, p->growth_limit,
+                   p->maximum_gap_fraction, p->gap_pulls.size());
           h.range(p->driver);
           h.range(p->weight);
           for (const auto &g : p->gap_pulls) {
@@ -4549,9 +4574,11 @@ Result place(Design &design, const Options &options, GpState *state,
       }
       double max_grad = 0, ss = 0, yy = 0;
       std::vector<double> gx(n), gy(n);
+      const auto pin_pull = detail::pin_timing_strength(d);
       for (int i = 0; i < n; ++i) {
         if (can_move(i)) {
-          const double pre = placement_preconditioner(d, i, density_weight);
+          const double pre =
+              placement_preconditioner(d, i, density_weight, pin_pull);
           double cell_density_weight = density_weight;
           if (o.routability && !spread_mobility.empty() && inflation[i] > 1) {
             // Keep the full inflated source in the field so neighbors still
@@ -4682,6 +4709,7 @@ Result place(Design &design, const Options &options, GpState *state,
         }
         if (changed) {
           invalidate_external_route();
+          trade = {}; // the saved wirelength used the old terminal positions
           if (o.magnet_runtime) {
             o.magnet_runtime->event(global_iter + 1, MagnetEvent::terminal);
           }
@@ -5007,6 +5035,7 @@ Result place(Design &design, const Options &options, GpState *state,
           least_y.clear();
           least_overflow = std::numeric_limits<double>::infinity();
           least_iteration = 0;
+          trade = {};
           // Recompute density-step scaling for the new graph. Memory geometry
           // remains fixed; the next iteration reapplies its current schedule.
           density_initialized = false;
@@ -5112,6 +5141,13 @@ Result place(Design &design, const Options &options, GpState *state,
             // A new gradient needs a fresh BB step estimate, but neither the
             // density normalization nor Nesterov momentum should restart.
             model.net_weights = d.net_weights;
+            if (trade.iteration) { // the same pose under the new weights
+              Design pose = model;
+              std::copy_n(trade.x.begin(), original, pose.node_x.begin());
+              std::copy_n(trade.y.begin(), original, pose.node_y.begin());
+              trade.price = detail::density_price(hpwl(pose), trade.excess,
+                                                  o.stop_overflow);
+            }
             spread_mobility = make_spread_mobility();
             restart = true;
             convergence.previous_hpwl = -1;
@@ -5121,6 +5157,9 @@ Result place(Design &design, const Options &options, GpState *state,
           }
         }
         if (objective_changed) {
+          // A resized cell may no longer fit at the saved coordinates. The
+          // old overflow and wirelength also belong to the previous geometry.
+          trade = {};
           reservation_accounting =
               reservation_accounting || !d.density_reservations.empty();
           reservation_map_dirty = true;
@@ -5272,6 +5311,23 @@ Result place(Design &design, const Options &options, GpState *state,
                      current_hpwl > 4 * least_hpwl &&
                      density_weight > 100 * std::max(least_weight, 1e-12)) {
             runaway = true;
+          }
+          if (opacity_settled && (!fixed_macro_weight || progress >= 1)) {
+            const double price =
+                detail::density_price(current_hpwl, excess, o.stop_overflow);
+            if (price < trade.price &&
+                excess <= o.stop_overflow + std::min(o.stop_overflow, .1)) {
+              trade = {x,          y,
+                       price,      excess,
+                       r.overflow, density_weight,
+                       global_iter + 1};
+            } else if (trade.excess > o.stop_overflow &&
+                       price > overpriced_ratio * trade.price &&
+                       density_weight >
+                           overpriced_weight *
+                               std::max(trade.density_weight, 1e-12)) {
+              overpriced = true;
+            }
           }
           // A plateau: the overflow has not fallen by 1% for this many
           // samples while the density weight grew 8x past the least-overflow
@@ -5669,7 +5725,8 @@ Result place(Design &design, const Options &options, GpState *state,
             break;
           }
         }
-        if (runaway) {  // see guard_runaway: stop pushing an infeasible spread
+        // See guard_runaway and trade: stop pushing the spread.
+        if (runaway || overpriced) {
           r.density_stalled = true;
           break;
         }
@@ -5831,6 +5888,41 @@ Result place(Design &design, const Options &options, GpState *state,
         r.density_weight = chosen->density_weight;
         r.selected_iteration = chosen->iteration;
         r.post_density_best_iteration = chosen->iteration;
+      }
+    }
+    if (trade.excess > o.stop_overflow && !restored_selection &&
+        trade.x.size() == x.size() && trade.y.size() == y.size()) {
+      Design physical = model;
+      std::copy_n(x.begin(), original, physical.node_x.begin());
+      std::copy_n(y.begin(), original, physical.node_y.begin());
+      double floor = 0;
+      const double last_overflow = overflow(
+          physical, o.bins_x, o.bins_y, o.target_density, o.scale_macro_density,
+          o.macro_transparency.always, exclusion_scale, true, &floor);
+      const double last_hpwl = hpwl(physical);
+      // Also after an early stop: a restored sample may be worth its price.
+      if (detail::density_price(last_hpwl, excess_overflow(last_overflow, floor),
+                                o.stop_overflow) >
+          overpriced_ratio * trade.price) {
+        std::fprintf(stderr,
+                     "[WARNING] GP runaway: overflow %.3f at %.4g HPWL after a "
+                     "sample with %.3f at %.4g (iteration %d); returning that "
+                     "sample\n",
+                     last_overflow, last_hpwl, trade.overflow,
+                     trade.price * o.stop_overflow /
+                         std::max(trade.excess, o.stop_overflow),
+                     trade.iteration);
+        // Fixed nodes stay where they are now, as above.
+        std::copy(x.begin() + d.num_movable, x.begin() + original,
+                  trade.x.begin() + d.num_movable);
+        std::copy(y.begin() + d.num_movable, y.begin() + original,
+                  trade.y.begin() + d.num_movable);
+        x = std::move(trade.x);
+        y = std::move(trade.y);
+        r.density_weight = trade.density_weight;
+        r.selected_iteration = trade.iteration;
+        r.density_stalled = true;
+        r.converged = false;
       }
     }
     if (!final_pins.empty() && o.legalize && d.node_legalize_fixed.empty())

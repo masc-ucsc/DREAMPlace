@@ -632,6 +632,21 @@ void post_density_restore_prices_density() {
         "closeness accepted a distant unpaid sample or a zero-cost one");
 }
 
+void density_price_follows_the_exchange_rate() {
+  using detail::density_price;
+  // Up to stop_overflow only the wirelength counts. From there on, each
+  // further stop_overflow costs as much as the wirelength.
+  check(density_price(5, 0, .1) == 5 && density_price(5, .1, .1) == 5 &&
+            std::abs(density_price(5, .2, .1) - 10) < 1e-9 &&
+            std::abs(density_price(5, .3, .1) - 15) < 1e-9,
+        "density does not cost its share of the wirelength");
+  // A stalled density: the sample just above the target beats five times the
+  // wirelength, but not a slightly longer one that meets the target.
+  check(density_price(61, .11, .1) < density_price(330, .063, .1) &&
+            density_price(61, .11, .1) > density_price(65, .1, .1),
+        "the price does not rank a stalled density");
+}
+
 void post_density_stop_needs_material_drift() {
   using detail::post_density_wirelength_drift;
   // Challenge proxy (ariane136 initial GP): at the plateau the iterate is at
@@ -3225,8 +3240,9 @@ void route_policy_helpers() {
 // the free core holds the inflated cells above that level (no fillers left):
 // the macro becomes a potential well, the adaptive density weight keeps
 // doubling and cells collect inside it (NVDLA p). The fixed charge level keeps
-// the macro at the free core's level; the plateau stop returns the
-// least-overflow sample.
+// the macro at the free core's level; without it, the solve stops once its
+// wirelength runs away from its best trade against density. The plateau stop
+// returns the least-overflow sample.
 struct WellRun {
   Result result;
   int inside = 0;
@@ -3323,8 +3339,13 @@ void compensated_macro_is_not_a_well() {
             << " selected " << stop.result.selected_iteration << "; HPWL "
             << well.wirelength << ' ' << level.wirelength << ' '
             << stop.wirelength << '\n';
-  check(well.result.overflow > .05 && well.max_weight > 1e6,
+  check(well.result.overflow > .05 && well.max_weight > 100 * level.max_weight,
         "fixture no longer reproduces the compensated macro well");
+  check(well.max_weight < 1e5 && well.result.density_stalled &&
+            well.result.iterations < 1500 &&
+            well.result.selected_iteration < well.result.iterations &&
+            well.wirelength < 1.25 * level.wirelength,
+        "a runaway did not return its best trade of wirelength and density");
   check(level.result.overflow <= .05 && level.max_weight < 1e3 &&
             2 * level.inside < well.inside &&
             level.wirelength < well.wirelength,
@@ -3347,6 +3368,7 @@ int main() {
     routing_plateau_hands_off_without_claiming_convergence();
     post_density_plateau_keeps_best_feasible_iterate();
     post_density_restore_prices_density();
+    density_price_follows_the_exchange_rate();
     post_density_stop_needs_material_drift();
     post_density_record_without_drift_is_inert();
     setup_timing_does_not_veto_convergence();

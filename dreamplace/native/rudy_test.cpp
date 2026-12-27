@@ -410,7 +410,8 @@ int main() {
       }
     }
     // Standard-cell pins: each pin of a routed net adds 1 / (bin area * capacity)
-    // to its bin; the overflow summary follows the raised utilization.
+    // to its bin, on top of the wires there in both directions; the overflow
+    // summary follows the raised utilization.
     {
       RudyOptions plain;
       plain.bins_x = plain.bins_y = 2;
@@ -420,11 +421,16 @@ int main() {
       dense.cell_pin_capacity = .001;  // tiny capacity: every pinned bin overflows
       const auto base = rudy(d, plain), pinned = rudy(d, dense);
       const double bin_area = (40. / 2) * (24. / 2);
-      double added_pins = 0;
+      double added_pins = 0, excess = 0;
       for (size_t k = 0; k < base.pin_utilization.size(); ++k) {
-        check(pinned.pin_utilization[k] >= base.pin_utilization[k]);
-        added_pins += (pinned.pin_utilization[k] - base.pin_utilization[k]) * bin_area * dense.cell_pin_capacity;
+        const double share = pinned.pin_utilization[k] - base.pin_utilization[k];
+        check(share >= 0);
+        near(pinned.horizontal[k] - base.horizontal[k], share);
+        near(pinned.vertical[k] - base.vertical[k], share);
+        added_pins += share * bin_area * dense.cell_pin_capacity;
+        excess += std::max(0., std::max({pinned.horizontal[k], pinned.vertical[k], pinned.pin_utilization[k]}) - 1) / base.pin_utilization.size();
       }
+      near(pinned.overflow, excess);
       int routed_pins = 0;
       for (int p = 0; p < int(d.pin2node.size()); ++p)
         routed_pins += d.net_mask[d.pin2net[p]] != 0;

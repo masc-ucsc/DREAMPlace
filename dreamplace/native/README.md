@@ -769,6 +769,11 @@ Demand is assigned to reachable free space, with corridor detours and explicit
 blocked-pin/unroutable-net counts instead of a capacity floor.
 `RudyOptions::pin_access` estimates macro signal-pin demand against available
 tracks at bin edges. These estimates are not a detailed router or signoff model.
+`Options::route_cell_pin_capacity` does the same for the pins of standard cells:
+the number of pins per area that would take all tracks of a bin. Their share is
+added to the horizontal, the vertical and the pin utilization, because the via
+and the landing of a pin take tracks that the wires want as well. Dense pins
+alone do not inflate a bin that few wires cross.
 
 An explicit `RouteModel::external` replaces these estimators with
 `Options::route_external(const Design&, int bins_x, int bins_y) -> RudyResult`.
@@ -1065,6 +1070,24 @@ existing trajectory. This handles impossible capacity or grid-resolution targets
 claim the local bin distribution is optimal or the placement is legal before
 legalization.
 
+### Density targets that a solve cannot reach
+
+The bound above does not see every case. A solve can stall just above its target
+although the core has the capacity, for instance when cells must pass between
+fixed macros. The density weight doubles every few iterations, the last bins
+hardly change, and the wires grow many times longer.
+
+A static cell solve therefore keeps the sample with the best price
+(`detail::density_price`): its wirelength, times its excess overflow in units of
+`stop_overflow` where that is above one. Only samples near the target count. When
+that sample never met the target, the solve stops once the current price is 25%
+higher and the density weight eight times as large. It returns the sample, sets
+`density_stalled`, leaves `converged=false` and prints a warning. The same
+comparison is made once more at the end of the solve, also when it reached its
+target in the end: the sample just above the target wins over one that meets it
+with wires more than 25% above that price. A solve that never pays that much
+keeps its trajectory to the last bit.
+
 ### Bounded continuation after density convergence
 
 `Options::post_density_factor` is opt-in (zero preserves the legacy path). After
@@ -1088,6 +1111,13 @@ compared by weighted HPWL plus the pull between critical pins
 weight keeps growing after its target is met, so a solve whose pull counted only
 in the forces would spread cells until the iteration limit. New pin timing, like
 new net weights, starts the record again.
+
+The pull of a pair is constant unless `PinTiming::growth_distance` is set. Then
+it rises along each axis with the distance between the pins, by the weight of the
+pair for every `growth_distance`, up to `growth_limit`. This is how the delay of a
+wire grows until it needs a repeater, so the longest wires of slow paths shrink
+first. The pulls of a node count in its step scaling like its nets do. Otherwise
+the strongest pull would set the step length of all nodes.
 
 ### Density-gated host timing checkpoints
 

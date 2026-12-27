@@ -1,7 +1,7 @@
 // BSD-3-Clause. See LICENSE.
 #pragma once
 #include <array>
-#define DREAMPLACE_NATIVE_PIN_TIMING_API 3
+#define DREAMPLACE_NATIVE_PIN_TIMING_API 4
 #define DREAMPLACE_NATIVE_DENSITY_RESERVATION_API 2
 
 #include <algorithm>
@@ -114,7 +114,16 @@ struct PinTiming {
   // bounded part of the original timing weight, never a physical net/pin.
   std::vector<PinGapPull> gap_pulls{};
   double maximum_gap_fraction = .25;
+  // The delay of a wire rises faster the longer it is, until it needs a
+  // repeater. Along each axis the pull of a pair rises in the same way: by its
+  // weight for every `growth_distance` between the pins, no further than at
+  // `growth_limit`. Both in the design's length units; 0 is a constant pull.
+  double growth_distance = 0, growth_limit = 0;
   bool enabled() const;
+  // The pull along one axis between pins this far apart, in weights: 1 or more.
+  double pull(double distance) const;
+  // Unsmoothed cost along one axis, per unit weight (integral of pull).
+  double length(double distance) const;
   bool operator==(const PinTiming &) const = default;
 };
 // A frozen checkpoint footprint, never a netlist/pin/obstacle node. A bound
@@ -700,7 +709,8 @@ struct Options {
   bool routability = false;
   double route_capacity_h = 1, route_capacity_v = 1;
   // RudyOptions::cell_pin_capacity for the routability estimate (standard-cell
-  // pins per layout unit^2); 0 leaves standard-cell pins out of the pin map.
+  // pins per layout unit^2 that take all tracks of a bin); 0 leaves
+  // standard-cell pins out.
   double route_cell_pin_capacity = 0;
   // Experimental filler-free upper-bound penalty. Underfull bins contribute
   // no charge; fixed obstacles alone must not push cells into whitespace.
@@ -995,6 +1005,9 @@ double reservation_filler_area(double unreserved_budget, double rounding_loss,
 bool post_density_restore_pays(double sample_excess, double sample_cost,
                                double last_excess, double last_cost,
                                double stop_overflow);
+// Wirelength at the exchange rate of the restore rule: beyond stop_overflow,
+// each further stop_overflow of excess costs as much as the wirelength itself.
+double density_price(double wirelength, double excess, double stop_overflow);
 // Wirelength side of the post-density drift test: a retained sample of cost
 // sample_cost beats an iterate of cost `cost` when it is materially (5%)
 // shorter. Restoring a density-infeasible iterate only needs the feasible
@@ -1084,12 +1097,16 @@ inline Footprint scaled_footprint(const Design &d, int i, double scale) {
 // between each weighted sink and its declared driver: exactly the two-pin
 // weighted-average wirelength smoothing. Gamma uses layout units;
 // weights/coefficient are dimensionless. Gradients include both endpoint nodes.
-// No density charge or physical topology is added.
+// No density charge or physical topology is added. What PinTiming's
+// growth_distance adds is zero at distance zero and needs no smoothing.
 void validate_pin_timing(const Design &);
 Gradient pin_timing_force(const Design &, double gamma);
 // The same sum without smoothing, what the force tends to for a small gamma:
 // comparable with hpwl().
 double pin_timing_length(const Design &);
+// What the pairs of each node pull with at most along one axis, for the step
+// scaling: a net pulls with its weight. Empty without pin timing.
+std::vector<double> pin_timing_strength(const Design &);
 // Raw gradients compensate the GP preconditioner so equal target offsets
 // produce equal pull-induced center steps across physical macro sizes.
 struct MacroPullForce {

@@ -333,10 +333,103 @@ void length_without_smoothing() {
   d.pin_timing = selective(0);
   near(detail::pin_timing_length(d), 0, 0, "disabled timing has a length");
 }
+void pull_that_grows_with_distance() {
+  // One more weight for every 10 between the pins, up to a distance of 20.
+  const auto growing = [](double coefficient) {
+    auto timing = selective(coefficient);
+    timing.growth_distance = 10;
+    timing.growth_limit = 20;
+    return timing;
+  };
+  auto d = network();
+  d.pin_timing = growing(.25);
+  d.validate();
+  // 30.2 apart in x, .3 in y. The integral of 1 + min(z, 20) / 10.
+  near(detail::pin_timing_length(d),
+       .25 * (30.2 + 20 * (30.2 - 10) / 10 + .3 + .3 * .15 / 10), 1e-9,
+       "wrong cost of a growing pull");
+  near(detail::pin_timing_force(d, 1e-3).value, detail::pin_timing_length(d),
+       1e-9, "length differs from the unsmoothed growing objective");
+  near(d.pin_timing->pull(0), 1, 0, "a pull grows at distance zero");
+  near(d.pin_timing->pull(5), 1.5, 1e-12, "wrong pull below the limit");
+  near(d.pin_timing->pull(90), 3, 1e-12, "wrong pull beyond the limit");
+  near(selective().pull(90), 1, 0, "a constant pull grows");
+  const auto strength = detail::pin_timing_strength(d);
+  near(strength[0], .25 * 3, 1e-12, "wrong strength at the pulled sink");
+  near(strength[1], .25 * 3, 1e-12, "wrong strength at the driver");
+  near(strength[2], 0, 0, "a node without a pair has a strength");
+  for (double x : {-14., 7., 30.}) { // on both sides, below and above the limit
+    d.node_x[0] = x;
+    const auto g = detail::pin_timing_force(d, .7);
+    near(g.x[0] + g.x[1], 0, 1e-12, "growing reaction is not conserved");
+    for (size_t i = 0; i < 2; ++i)
+      for (bool horizontal : {true, false}) {
+        auto high = d, low = d;
+        (horizontal ? high.node_x : high.node_y)[i] += 1e-5;
+        (horizontal ? low.node_x : low.node_y)[i] -= 1e-5;
+        const double numeric = (detail::pin_timing_force(high, .7).value -
+                                detail::pin_timing_force(low, .7).value) /
+                               2e-5;
+        near(numeric, (horizontal ? g.x : g.y)[i], 1e-8,
+             "finite difference of a growing pull");
+      }
+  }
+  d.pin_timing = selective();
+  near(detail::pin_timing_strength(d)[0], .25, 1e-12,
+       "a constant pull depends on the distance");
+  d.pin_timing = selective(0);
+  check(detail::pin_timing_strength(d).empty(), "a disabled pull has a strength");
+  for (double bad : {-1., std::numeric_limits<double>::infinity(),
+                     std::numeric_limits<double>::quiet_NaN()}) {
+    d.pin_timing = growing(.25);
+    d.pin_timing->growth_distance = bad;
+    rejects([&] { d.validate(); });
+    d.pin_timing = growing(.25);
+    d.pin_timing->growth_limit = bad;
+    rejects([&] { d.validate(); });
+  }
+}
+void strong_pull_leaves_the_step_of_others() {
+  // Two cells far from the fixed pins of their nets. One of them is pulled as
+  // hard as a thousand nets.
+  Design d;
+  d.layout = {0, 0, 100, 8, 1, 1};
+  d.node_x = {40, 40, 0, 90};
+  d.node_y = {2, 5, 2, 5};
+  d.node_size_x = {1, 1, 0, 0};
+  d.node_size_y = {1, 1, 0, 0};
+  d.num_movable = 2;
+  d.pin2node = {2, 0, 3, 1};
+  d.pin_offset_x = d.pin_offset_y = {0, 0, 0, 0};
+  d.flat_net2pin = {0, 1, 2, 3};
+  d.flat_net2pin_start = {0, 2, 4};
+  d.build_maps();
+  d.validate();
+  auto pulled = d;
+  auto o = controls(6);
+  place(d, o);
+  o.checkpoint_interval = 1;
+  o.checkpoint = [](const Design &, int iteration) {
+    GpUpdate u; // after the density weight was set from the nets alone
+    if (iteration == 1)
+      u.pin_timing = PinTiming{{-1, 0, -1, -1}, {0, 1, 0, 0}, 1000};
+    return u;
+  };
+  place(pulled, o);
+  check(pulled.node_x[0] <= d.node_x[0] + 1,
+        "a pulled cell stays behind the one without a pull");
+  check(d.node_x[1] > 60, "the other cell did not move at all");
+  check(pulled.node_x[1] - 40 > .5 * (d.node_x[1] - 40),
+        "a strong pull took the step length of another cell");
+}
 void gap_gradient_translation_and_units() {
   for (bool critical : {false, true}) {
     auto d = network();
     d.pin_timing = gap_timing(critical);
+    // A suppressed pair only pulls on the driver through the gap targets.
+    const auto strength = detail::pin_timing_strength(d);
+    near(strength[0], critical ? 0 : 2, 1e-12, "wrong sink step scaling");
+    near(strength[1], critical ? .5 : 2.5, 1e-12, "missing gap step scaling");
     const auto g = detail::pin_timing_force(d, .7);
     for (size_t i = 0; i < d.node_x.size(); ++i)
       for (bool horizontal : {true, false}) {
@@ -545,6 +638,8 @@ int main() {
     checkpoint_and_atomicity();
     continuation_and_topology();
     length_without_smoothing();
+    pull_that_grows_with_distance();
+    strong_pull_leaves_the_step_of_others();
     gap_gradient_translation_and_units();
     gap_two_pin_oracle();
     gap_validation_and_limits();
@@ -554,5 +649,5 @@ int main() {
     std::cerr << "FAIL: " << e.what() << '\n';
     return 1;
   }
-  std::cout << "14 pin/gap timing numerical, mapping and GP checks passed\n";
+  std::cout << "16 pin/gap timing numerical, mapping and GP checks passed\n";
 }

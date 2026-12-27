@@ -12,13 +12,49 @@ bool PinTiming::enabled() const {
   return coefficient > 0 && std::any_of(weight.begin(), weight.end(),
                                         [](double w) { return w > 0; });
 }
-namespace detail {
+double PinTiming::pull(double distance) const {
+  return growth_distance > 0
+             ? 1 + std::min(distance, growth_limit) / growth_distance
+             : 1;
+}
 namespace {
 void require(bool ok, const char *message) {
   if (!ok)
     throw std::invalid_argument(message);
 }
+// The integral of what a pair pulls beyond its weight, up to `distance`.
+double grown_length(const PinTiming &timing, double distance) {
+  if (!(timing.growth_distance > 0))
+    return 0;
+  const double grown = std::min(distance, timing.growth_limit);
+  return grown * (distance - grown / 2) / timing.growth_distance;
+}
+// A critical gap redirects selected straight pairs. Its driver still gets
+// the gap fraction of the original mass, including those pairs.
+struct GapWeights {
+  std::vector<bool> suppressed;
+  std::vector<double> mass;
+  explicit GapWeights(const PinTiming &timing) {
+    if (timing.gap_pulls.empty())
+      return;
+    suppressed.resize(timing.weight.size());
+    mass.resize(timing.weight.size());
+    for (size_t p = 0; p < timing.weight.size(); ++p)
+      if (timing.weight[p] > 0)
+        mass[timing.driver[p]] += timing.weight[p];
+    for (const auto &pull : timing.gap_pulls)
+      for (int p : pull.suppressed_sinks)
+        suppressed[p] = true;
+  }
+  bool redirects(size_t p) const {
+    return !suppressed.empty() && suppressed[p];
+  }
+};
 } // namespace
+double PinTiming::length(double distance) const {
+  return distance + grown_length(*this, distance);
+}
+namespace detail {
 void validate_pin_timing(const Design &d) {
   if (!d.pin_timing)
     return;
@@ -29,6 +65,9 @@ void validate_pin_timing(const Design &d) {
               timing.maximum_gap_fraction >= 0 &&
               timing.maximum_gap_fraction <= 1,
           "invalid maximum gap-pull fraction");
+  require(std::isfinite(timing.growth_distance) && timing.growth_distance >= 0 &&
+              std::isfinite(timing.growth_limit) && timing.growth_limit >= 0,
+          "invalid growth of the pin pull");
   if (timing.driver.empty() && timing.weight.empty()) {
     require(timing.gap_pulls.empty(), "gap pulls lack physical pin weights");
     return;
@@ -112,31 +151,50 @@ double pin_timing_length(const Design &d) {
   const auto y = [&](size_t p) {
     return d.node_y[d.pin2node[p]] + d.pin_offset_y[p];
   };
-  std::vector<bool> suppressed;
-  std::vector<double> mass;
-  if (!timing.gap_pulls.empty()) {
-    suppressed.resize(timing.weight.size());
-    mass.resize(timing.weight.size());
-    for (const auto &pull : timing.gap_pulls)
-      for (int p : pull.suppressed_sinks)
-        suppressed[p] = true;
-  }
+  const GapWeights gaps(timing);
   double length = 0;
   for (size_t p = 0; p < timing.weight.size(); ++p) {
     if (timing.weight[p] == 0)
       continue;
     const size_t driver = timing.driver[p];
-    if (!mass.empty())
-      mass[driver] += timing.weight[p];
-    if (suppressed.empty() || !suppressed[p])
-      length += timing.weight[p] *
-                (std::abs(x(p) - x(driver)) + std::abs(y(p) - y(driver)));
+    if (!gaps.redirects(p)) {
+      const double dx = std::abs(x(p) - x(driver));
+      const double dy = std::abs(y(p) - y(driver));
+      length += timing.weight[p] * (timing.length(dx) + timing.length(dy));
+    }
   }
   for (const auto &pull : timing.gap_pulls)
-    length += mass[pull.driver] * pull.fraction *
+    length += gaps.mass[pull.driver] * pull.fraction *
               (std::abs(x(pull.driver) - pull.x) +
                std::abs(y(pull.driver) - pull.y));
   return timing.coefficient * length;
+}
+std::vector<double> pin_timing_strength(const Design &d) {
+  if (!d.pin_timing || !d.pin_timing->enabled())
+    return {};
+  const auto &timing = *d.pin_timing;
+  const GapWeights gaps(timing);
+  std::vector<double> strength(d.node_x.size());
+  for (size_t p = 0; p < timing.weight.size(); ++p) {
+    if (timing.weight[p] == 0 || gaps.redirects(p))
+      continue;
+    const size_t driver = timing.driver[p];
+    const int from = d.pin2node[driver], to = d.pin2node[p];
+    if (from == to)
+      continue;
+    const double dx = std::abs(d.node_x[to] + d.pin_offset_x[p] -
+                               d.node_x[from] - d.pin_offset_x[driver]);
+    const double dy = std::abs(d.node_y[to] + d.pin_offset_y[p] -
+                               d.node_y[from] - d.pin_offset_y[driver]);
+    const double pull = timing.coefficient * timing.weight[p] *
+                        timing.pull(std::max(dx, dy));
+    strength[from] += pull;
+    strength[to] += pull;
+  }
+  for (const auto &pull : timing.gap_pulls)
+    strength[d.pin2node[pull.driver]] +=
+        timing.coefficient * (gaps.mass[pull.driver] * pull.fraction);
+  return strength;
 }
 Gradient pin_timing_force(const Design &d, double gamma) {
   require(std::isfinite(gamma) && gamma > 0, "invalid pin timing smoothing");
@@ -154,20 +212,9 @@ Gradient pin_timing_force(const Design &d, double gamma) {
     require(std::isfinite(value), "nonfinite timing pin coordinate");
     return value;
   };
-  std::vector<bool> suppressed;
-  std::vector<double> mass;
-  if (!timing.gap_pulls.empty()) {
-    suppressed.resize(timing.weight.size());
-    mass.resize(timing.weight.size());
-    for (size_t p = 0; p < timing.weight.size(); ++p)
-      if (timing.weight[p] > 0)
-        mass[timing.driver[p]] += timing.weight[p];
-    for (const auto &pull : timing.gap_pulls)
-      for (int p : pull.suppressed_sinks)
-        suppressed[p] = true;
-  }
+  const GapWeights gaps(timing);
   for (size_t p = 0; p < timing.weight.size(); ++p) {
-    if (timing.weight[p] == 0 || (!suppressed.empty() && suppressed[p]))
+    if (timing.weight[p] == 0 || gaps.redirects(p))
       continue;
     const size_t driver = timing.driver[p];
     const double scale = timing.coefficient * timing.weight[p];
@@ -180,9 +227,11 @@ Gradient pin_timing_force(const Design &d, double gamma) {
       const double t = std::tanh(z);
       // WA(max)-WA(min) for two pins, expressed in translation-invariant
       // differences. Saturated z is the finite L1 limit, never inf*0.
-      const double cost = delta * t;
+      const double distance = std::abs(delta);
+      const double cost = delta * t + grown_length(timing, distance);
       const double force =
-          scale * (t + (std::isfinite(z) ? z * (1 - t * t) : 0));
+          scale * (t + (std::isfinite(z) ? z * (1 - t * t) : 0) +
+                   std::copysign(timing.pull(distance) - 1, delta));
       g.value += scale * cost;
       auto &values = horizontal ? g.x : g.y;
       if (d.pin2node[p] != d.pin2node[driver]) {
@@ -196,7 +245,7 @@ Gradient pin_timing_force(const Design &d, double gamma) {
   }
   for (const auto &pull : timing.gap_pulls) {
     const double scale =
-        timing.coefficient * (mass[pull.driver] * pull.fraction);
+        timing.coefficient * (gaps.mass[pull.driver] * pull.fraction);
     require(std::isfinite(scale), "gap-pull scale overflow");
     for (bool horizontal : {true, false}) {
       const double delta =
