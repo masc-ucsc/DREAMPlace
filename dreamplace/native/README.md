@@ -131,20 +131,18 @@ bazel run -c opt --config=openmp //dreamplace/ops:global_swap_test -- 4096
 | --- | --- | --- |
 | rules_cc, platforms | Bazel Central Registry | C++ build rules |
 | apple_support | Bazel Central Registry, development dependency | Standalone macOS toolchain |
-| coin-or-lemon 1.3.1.bcr.1 | Bazel Central Registry | Macro difference-constraint LP, network simplex |
-| openmp 21.1.5.bcr.3 | Bazel Central Registry | Optional CPU threading |
+| [abLEMON](https://github.com/dmeoli/abLEMON) 1.10.0 | Release and SHA-256 in `packages/ablemon.json` | Macro constraint graphs and network simplex |
+| openmp 21.1.5.bcr.4 | Bazel Central Registry | Optional CPU threading |
 | HHDS, HLOP, iassert, emhash | Pinned masc-ucsc/upstream revisions in `MODULE.bazel` | HHDS adapter only |
 | RapidJSON | Bazel Central Registry | Optional H2D report/cache target only |
 | Abseil | Bazel Central Registry | HHDS/HLOP public API |
 | FLUTE | Already vendored, separate `//thirdparty/flute:flute` target | Future parasitic estimator |
 
-`packages/lemon_graph.patch` adds a public `:graph` target to registered LEMON. It
-uses the registry's patched headers and `base.cc`, retaining its C++ allocator
-compatibility fixes. The default LEMON target also builds the GLPK frontend;
-this target avoids compiling or linking GLPK. GLPK still appears in LEMON's
-module metadata, but is outside the native placement action/link graph.
-The direct macro solver expresses the L1 displacement LP as a min-cost
-circulation, so neither Limbo nor a general LP solver is required.
+`packages/ablemon.bzl` provides `@dreamplace_lemon//:graph` to both the
+standalone build and LiveHD. It builds abLEMON's graph headers and `base.cc`
+with a static configuration. Macro legalization and H2D solve minimum-cost
+flow problems directly with network simplex. The native build needs no
+Limbo, GLPK or compatibility patches.
 
 Boost is used by the legacy database/I/O code: Geometry/R-tree, Polygon,
 Bind, and small string/sort helpers. None of those files is compiled by these
@@ -467,28 +465,20 @@ http_archive(
     strip_prefix = "DREAMPlace-<commit>",
     sha256 = "<archive sha256>",
 )
-bazel_dep(name = "coin-or-lemon", version = "1.3.1.bcr.1")
-bazel_dep(name = "openmp", version = "21.1.5.bcr.3")
-single_version_override(
-    module_name = "coin-or-lemon",
-    version = "1.3.1.bcr.1",
-    patches = ["//packages:dreamplace_lemon_graph.patch"],
-    patch_strip = 1,
-)
+ablemon = use_repo_rule("@dreamplace//packages:ablemon.bzl", "ablemon_repository")
+ablemon(name = "dreamplace_lemon")
+bazel_dep(name = "openmp", version = "21.1.5.bcr.4")
 # Host BUILD: deps = ["@dreamplace//:hhds"] or ["@dreamplace//:dreamplace"].
 ```
 
-Copy `packages/lemon_graph.patch` into the host as
-`packages/dreamplace_lemon_graph.patch` and export it from that package. Bazel
-requires module-override patches to live in the root workspace, so a label
-pointing into `@dreamplace` is not accepted here. No overlay
-`packages/dreamplace.BUILD` is needed. The host retains its existing
+When importing DREAMPlace as a plain archive or Git repository, the host
+uses the shipped rule above to share the same abLEMON pin and BUILD file.
+When importing it as a Bzlmod module, DREAMPlace registers the rule itself.
+The host retains its existing
 rules_cc, platforms, HHDS, HLOP, Abseil, iassert and emhash declarations. For a
 core-only consumer those HHDS dependencies are not needed. Enable CPU threading
 in a host with `--define=dreamplace_openmp=true`; only the standalone repository
-owns the convenient `--config=openmp` alias. If importing as a Bzlmod module
-instead, the root module must still apply the LEMON graph-target patch, since
-Bazel only honors version overrides from the root module.
+owns the convenient `--config=openmp` alias.
 
 ## Synthetic HHDS fixtures and visual debugging
 

@@ -6,7 +6,6 @@ set(INCLUDE_DIRS
   ${CMAKE_CURRENT_SOURCE_DIR}/..
   ${LIMBO_SOURCE_DIR}
   ${MUNKRES_CPP_INCLUDE_DIRS}
-  ${LEMON_INCLUDE_DIRS}
   ${CUB_DIR}
   )
 
@@ -16,7 +15,7 @@ set(LINK_LIBS
   ${LIMBO_BINARY_DIR}/limbo/parsers/gdsii/stream/libgdsparser.a
   ${LIMBO_BINARY_DIR}/limbo/thirdparty/gzstream/libgzstream.a
   munkres
-  lemon
+  LEMON::lemon
   OpenMP::OpenMP_CXX
   ${ZLIB_LIBRARIES}
   )

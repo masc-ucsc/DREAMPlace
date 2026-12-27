@@ -228,7 +228,10 @@ docker run -it -v /dreamplace limbo018/dreamplace:cuda bash
 
 ## Build without Docker
 
-[CMake](https://cmake.org) is adopted as the makefile system.
+[CMake](https://cmake.org) 3.19 or newer is required by abLEMON. The first
+configuration downloads the release pinned in `packages/ablemon.json`.
+For an offline build, pass `-DFETCHCONTENT_SOURCE_DIR_ABLEMON=/path/to/abLEMON`
+with that release already unpacked.
 To build, go to the root directory.
 
 ```
