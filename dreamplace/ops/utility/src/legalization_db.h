@@ -66,14 +66,14 @@ struct LegalizationDB {
              (node_macro_mask && node_macro_mask[node_id])));
   }
   /// @brief align cell to a row
-  inline T align2row(T y, T height) const {
-    T yy = std::max(std::min(y, yh - height), yl);
+  inline T align2row(T pos_y, T height) const {
+    T yy = std::max(std::min(pos_y, yh - height), yl);
     yy = floorDiv(yy - yl, row_height) * row_height + yl;
     return yy;
   }
   /// @brief align cell to a site
-  inline T align2site(T x, T width) const {
-    T xx = std::max(std::min(x, xh - width), xl);
+  inline T align2site(T pos_x, T width) const {
+    T xx = std::max(std::min(pos_x, xh - width), xl);
     xx = floorDiv(xx - xl, site_width) * site_width + xl;
     return xx;
   }

@@ -326,7 +326,7 @@ int main() {
     for (double scale : {0., .5, 1.}) {
       for (int bins : {1, 3, 6}) {
         for (auto model : {RudyModel::bbox, RudyModel::rsmt}) {
-          for (bool access : {false, true}) {
+          for (bool pin_access : {false, true}) {
             auto sample = design();
             sample.node_macro.assign(sample.node_x.size(), 0);
             sample.node_macro[4] = 1;
@@ -340,7 +340,7 @@ int main() {
             options.fixed_macro_scale = scale;
             options.degree = 3;
             options.macro_blockages = true;
-            options.pin_access = access;
+            options.pin_access = pin_access;
             rejects([&] { RudyMaskSnapshot too_small(sample, options, 0); });
             RudyMaskSnapshot snapshot(sample, options);
             const auto captured_mask = sample.net_mask;

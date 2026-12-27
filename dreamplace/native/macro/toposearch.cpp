@@ -99,10 +99,10 @@ SearchResult toposearch(const Design &src, std::span<const NodeInfo> info,
       // pairwise relations in both permutations, not just its array index.
       if (!frozen_ids.empty()) {
         const auto rank = [](const std::vector<std::string> &order) {
-          std::map<std::string, int> out;
+          std::map<std::string, int> positions;
           for (int k = 0; k < int(order.size()); ++k)
-            out[order[k]] = k;
-          return out;
+            positions[order[k]] = k;
+          return positions;
         };
         const auto plus_rank = rank(proposed.plus),
                    minus_rank = rank(proposed.minus);

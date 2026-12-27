@@ -176,8 +176,8 @@ Realization compact(const Abstracted &a, const Topology &t, const Parameters &p,
   // Edges are matched by id or by unordered endpoint pair. Hash those keys once
   // instead of rescanning the whole (quadratic-size) graph per candidate edge.
   using PairKey = std::pair<std::string, std::string>;
-  const auto pair_key = [](const std::string &a, const std::string &b) {
-    return a < b ? PairKey{a, b} : PairKey{b, a};
+  const auto pair_key = [](const std::string &lhs, const std::string &rhs) {
+    return lhs < rhs ? PairKey{lhs, rhs} : PairKey{rhs, lhs};
   };
   // Retain obstacle separation independently of a movable sequence-pair
   // proposal.
@@ -449,9 +449,10 @@ Realization group_legalize(const Abstracted &a, const Topology &t,
   // Reuse the existing macro heuristic/LP/Hannan launcher on group rectangles.
   // Movable standard cells are omitted; fixed objects remain exact obstacles.
   auto obj = objects(a, t);
-  std::stable_sort(
-      obj.begin(), obj.end(),
-      [](const Object &a, const Object &b) { return a.fixed < b.fixed; });
+  std::stable_sort(obj.begin(), obj.end(),
+                   [](const Object &lhs, const Object &rhs) {
+                     return lhs.fixed < rhs.fixed;
+                   });
   Design packed;
   packed.layout = a.design.layout;
   for (const auto &o : obj) {
@@ -496,7 +497,7 @@ Realization group_legalize(const Abstracted &a, const Topology &t,
   if (std::any_of(t.order.begin(), t.order.end(),
                   [](const auto &e) { return e.strength.hard; }) ||
       std::any_of(t.anchors.begin(), t.anchors.end(),
-                  [](const auto &a) { return a.strength.hard; }))
+                  [](const auto &anchor) { return anchor.strength.hard; }))
     throw Infeasible({"hard H2D constraints prevent a legal packing"});
   result.topology = std::move(legal);
   result.graph = std::move(legalgraph);

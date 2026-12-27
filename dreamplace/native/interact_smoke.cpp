@@ -254,9 +254,9 @@ int main() {
       oc.centroid_weight = .25;
       oc.centroid_ramp = 20;
       oc.target_density = 1;
-      auto plain = d, dragged = d;
-      place(plain, oc);
-      const auto before = detail::centroid_summary(plain);
+      auto undragged = d, dragged = d;
+      place(undragged, oc);
+      const auto before = detail::centroid_summary(undragged);
       check(before.size() == 2);
       oc.interact_interval = 10;
       oc.interact_centroids = true;

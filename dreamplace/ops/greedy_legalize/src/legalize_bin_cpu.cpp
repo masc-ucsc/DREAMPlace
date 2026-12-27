@@ -136,9 +136,8 @@ void legalizeBinCPU(
                             // compute displacement 
                             T target_xl = init_xl; 
                             T target_yl = blank.yl; 
-                            // alow tolerance to avoid more dead space 
-                            T beta = 4; 
-                            T tolerance = std::min(beta*width, intersect_blank_width/beta); 
+                            // Reserve space near an edge according to the caller's tolerance.
+                            const T tolerance = beta > 0 ? std::min(beta * width, intersect_blank_width / beta) : T(0);
                             if (target_xl <= intersect_blank.xl + tolerance)
                             {
                                 target_xl = intersect_blank.xl; 

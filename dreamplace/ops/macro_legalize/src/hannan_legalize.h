@@ -113,9 +113,9 @@ class HannanGrids
                 T gxl = m_coordx[i-1];
                 T gxh = m_coordx[i];
 
-                for (T xl = gxl + spacing_x; xl < gxh; xl += spacing_x)
+                for (T scan_x = gxl + spacing_x; scan_x < gxh; scan_x += spacing_x)
                 {
-                    m_coordx.push_back(xl);
+                    m_coordx.push_back(scan_x);
                 }
             }
             for (std::size_t i = 1, ie = m_coordy.size(); i < ie; ++i)
@@ -123,9 +123,9 @@ class HannanGrids
                 T gyl = m_coordy[i-1];
                 T gyh = m_coordy[i];
 
-                for (T yl = gyl + spacing_y; yl < gyh; yl += spacing_y)
+                for (T scan_y = gyl + spacing_y; scan_y < gyh; scan_y += spacing_y)
                 {
-                    m_coordy.push_back(yl);
+                    m_coordy.push_back(scan_y);
                 }
             }
 

@@ -119,10 +119,10 @@ void external_route_inflates_only_its_local_bin() {
     return result;
   };
   GpState state;
-  const auto result = place(d, o, &state);
+  const auto placement = place(d, o, &state);
   check(
-      calls == 1 && result.route_model == RouteModel::external &&
-          result.route_external_calls == 1,
+      calls == 1 && placement.route_model == RouteModel::external &&
+          placement.route_external_calls == 1,
       "density gate starved the external model or silently used an estimator");
   check(state.inflation[0] > 1 && state.inflation[1] == 1,
         "external hot-bin pressure inflated a remote cell");

@@ -1089,12 +1089,12 @@ void Design::validate() const {
                 node_centroid_color.size() == node_x.size(),
             "centroid physical area/color metadata size mismatch");
     std::vector<bool> populated(centroid_color_names.size(), false);
-    for (size_t n = 0; n < node_x.size(); ++n) {
-      require(finite(centroid_node_area[n]) && centroid_node_area[n] >= 0,
+    for (size_t node = 0; node < node_x.size(); ++node) {
+      require(finite(centroid_node_area[node]) && centroid_node_area[node] >= 0,
               "invalid centroid physical area");
-      const int c = node_centroid_color[n];
+      const int c = node_centroid_color[node];
       require(c >= -1 && c < static_cast<int>(centroid_color_names.size()) &&
-                  (c < 0 || centroid_node_area[n] > 0),
+                  (c < 0 || centroid_node_area[node] > 0),
               "invalid centroid color identity");
       if (c >= 0) {
         populated[c] = true;
@@ -1117,14 +1117,14 @@ void Design::validate() const {
           "centroid logical member metadata size mismatch");
       std::set<int> nodes, colors;
       for (size_t k = 0; k < group.nodes.size(); ++k) {
-        const int n = group.nodes[k];
-        const bool unique = nodes.insert(n).second;
+        const int node = group.nodes[k];
+        const bool unique = nodes.insert(node).second;
         require(
-            n >= 0 && n < static_cast<int>(node_x.size()) &&
+            node >= 0 && node < static_cast<int>(node_x.size()) &&
                 (unique || (!group.areas.empty() && !group.offsets.empty())) &&
                 std::find(group.colors.begin(), group.colors.end(),
-                          node_centroid_color[n]) == group.colors.end() &&
-                centroid_node_area[n] > 0,
+                          node_centroid_color[node]) == group.colors.end() &&
+                centroid_node_area[node] > 0,
             "invalid or duplicate explicit centroid member");
         if (!group.areas.empty()) {
           require(finite(group.areas[k]) && group.areas[k] > 0,
@@ -1908,14 +1908,14 @@ Result place(Design &design, const Options &options, GpState *state,
           // design shows the origin the solver holds: the same sum unpad()
           // returns at the end.
           const auto &l = design.layout;
-          const double px = std::clamp(
+          const double pin_x = std::clamp(
               pin.x, l.xl, std::max(l.xl, l.xh - design.node_size_x[pin.node]));
-          const double py = std::clamp(
+          const double pin_y = std::clamp(
               pin.y, l.yl, std::max(l.yl, l.yh - design.node_size_y[pin.node]));
-          design.node_x[pin.node] = px;
-          design.node_y[pin.node] = py;
-          pin.x = px - halo(design.node_halo_x, pin.node, l.site_width);
-          pin.y = py - halo(design.node_halo_y, pin.node, l.row_height);
+          design.node_x[pin.node] = pin_x;
+          design.node_y[pin.node] = pin_y;
+          pin.x = pin_x - halo(design.node_halo_x, pin.node, l.site_width);
+          pin.y = pin_y - halo(design.node_halo_y, pin.node, l.row_height);
         }
         return update;
       };
@@ -2802,7 +2802,7 @@ Result place(Design &design, const Options &options, GpState *state,
     double route_rudy_seconds = 0, route_rsmt_seconds = 0,
            route_external_seconds = 0;
     r.route_model = active_route;
-    auto measure_route = [&](const Design &physical, RouteModel model,
+    auto measure_route = [&](const Design &physical, RouteModel route_model,
                              bool record_history = true) {
       const auto started = std::chrono::steady_clock::now();
       RudyOptions route_options{aux_x,
@@ -2812,7 +2812,7 @@ Result place(Design &design, const Options &options, GpState *state,
                                 o.improved_routability,
                                 o.improved_routability};
       route_options.model =
-          model == RouteModel::rsmt ? RudyModel::rsmt : RudyModel::bbox;
+          route_model == RouteModel::rsmt ? RudyModel::rsmt : RudyModel::bbox;
       route_options.degree = o.route.degree;
       route_options.accuracy = o.route.accuracy;
       route_options.initialize = o.route_initialize;
@@ -2826,17 +2826,17 @@ Result place(Design &design, const Options &options, GpState *state,
       if (o.route_physical_snapshot)
         expanded = o.route_physical_snapshot(physical);
       auto result =
-          model == RouteModel::external
+          route_model == RouteModel::external
               ? o.route_external(expanded ? *expanded : physical, aux_x, aux_y)
               : rudy(expanded ? *expanded : physical, route_options);
-      if (model == RouteModel::external)
+      if (route_model == RouteModel::external)
         validate_external_route(result, aux_x, aux_y);
       const double seconds = std::chrono::duration<double>(
                                  std::chrono::steady_clock::now() - started)
                                  .count();
       r.rudy_seconds += seconds;
       ++r.rudy_calls;
-      if (model == RouteModel::external) {
+      if (route_model == RouteModel::external) {
         r.route_external_seconds += seconds;
         ++r.route_external_calls;
       }
@@ -2846,9 +2846,9 @@ Result place(Design &design, const Options &options, GpState *state,
         route_sample_seconds += seconds;
         ++route_calls;
         route_sampled = true;
-        if (model == RouteModel::external) {
+        if (route_model == RouteModel::external) {
           route_external_seconds += seconds;
-        } else if (model == RouteModel::rsmt) {
+        } else if (route_model == RouteModel::rsmt) {
           route_rsmt_seconds += seconds;
         } else {
           route_rudy_seconds += seconds;
@@ -3151,13 +3151,13 @@ Result place(Design &design, const Options &options, GpState *state,
           y[i] = prev_y[i] = old_ey[i] = d.node_y[i];
           continue;
         }
-        const double dx = d.node_x[i] - x[i], dy = d.node_y[i] - y[i];
-        x[i] += dx;
-        y[i] += dy;
-        prev_x[i] += dx;
-        prev_y[i] += dy;
-        old_ex[i] += dx;
-        old_ey[i] += dy;
+        const double shift_x = d.node_x[i] - x[i], shift_y = d.node_y[i] - y[i];
+        x[i] += shift_x;
+        y[i] += shift_y;
+        prev_x[i] += shift_x;
+        prev_y[i] += shift_y;
+        old_ex[i] += shift_x;
+        old_ey[i] += shift_y;
       }
     }
     // Telemetry has its own lifetime and never enables magnet force/stopping
@@ -3387,11 +3387,12 @@ Result place(Design &design, const Options &options, GpState *state,
             d.centroid_targets.emplace_back(c.x, c.y);
           }
         }
-        for (const auto &t : update.centroid_targets) {
-          require(t.group >= 0 && size_t(t.group) < d.centroid_groups.size() &&
-                      finite(t.x) && finite(t.y),
+        for (const auto &target : update.centroid_targets) {
+          require(target.group >= 0 &&
+                      size_t(target.group) < d.centroid_groups.size() &&
+                      finite(target.x) && finite(target.y),
                   "invalid interactive centroid target");
-          d.centroid_targets[t.group] = {t.x, t.y};
+          d.centroid_targets[target.group] = {target.x, target.y};
           changed = true;
         }
       }
@@ -4222,16 +4223,16 @@ Result place(Design &design, const Options &options, GpState *state,
       if (macro_cell_density) {
         const auto begin = std::chrono::steady_clock::now();
         const auto mg = macro_cell_density->gradient(d, true, cell_density);
-        double force = 0, macro_area = 0;
+        double force = 0, movable_macro_area = 0;
         for (int i = 0; i < d.num_movable; ++i) {
           if (!d.node_macro.empty() && d.node_macro[i]) {
             force += std::abs(mg.x[i]) + std::abs(mg.y[i]);
-            macro_area += d.node_size_x[i] * d.node_size_y[i];
+            movable_macro_area += d.node_size_x[i] * d.node_size_y[i];
           }
         }
         const double pitch = std::sqrt(width * height) / o.local_density_bins;
-        const double reference =
-            macro_area * o.target_density * pitch / (2 * std::acos(-1.));
+        const double reference = movable_macro_area * o.target_density * pitch /
+                                 (2 * std::acos(-1.));
         // Calibrate once per netlist, before other optional forces. Freezing
         // the coefficient lets weak cell contributions accumulate linearly;
         // renormalizing by the current field would cap away that accumulation.
@@ -4428,10 +4429,14 @@ Result place(Design &design, const Options &options, GpState *state,
         const double smooth = std::max(d.layout.row_height, d.layout.site_width);
         for (const auto &a : d.pair_anchors) {
           const int i = a.first, j = a.second;
-          const double dx = d.node_x[i] - d.node_x[j] + .5 * (d.node_size_x[i] - d.node_size_x[j]);
-          const double dy = d.node_y[i] - d.node_y[j] + .5 * (d.node_size_y[i] - d.node_size_y[j]);
-          const double gx = ramp * a.weight * dx / std::hypot(dx, smooth);
-          const double gy = ramp * a.weight * dy / std::hypot(dy, smooth);
+          const double delta_x = d.node_x[i] - d.node_x[j] +
+                                 .5 * (d.node_size_x[i] - d.node_size_x[j]);
+          const double delta_y = d.node_y[i] - d.node_y[j] +
+                                 .5 * (d.node_size_y[i] - d.node_size_y[j]);
+          const double gx =
+              ramp * a.weight * delta_x / std::hypot(delta_x, smooth);
+          const double gy =
+              ramp * a.weight * delta_y / std::hypot(delta_y, smooth);
           wg.x[i] += gx;
           wg.x[j] -= gx;
           wg.y[i] += gy;
@@ -4489,11 +4494,11 @@ Result place(Design &design, const Options &options, GpState *state,
           const auto alignment_start = std::chrono::steady_clock::now();
           centroid_align_ramp = detail::macro_align_ramp(
               centroid_alignment_schedule, global_iter);
-          const auto [fx, fy] =
+          const auto [ref_x, ref_y] =
               detail::centroid_force_reference(d, wg, dg, density_weight);
           const double weight = o.centroid_align_weight * centroid_align_ramp;
           alignment_gradient = detail::centroid_alignment(
-              d, weight * fx, weight * fy, o.centroid_align_sigma,
+              d, weight * ref_x, weight * ref_y, o.centroid_align_sigma,
               o.target_density, &centroid_align_pairs,
               &centroid_align_residual);
           r.centroid.alignment_seconds +=

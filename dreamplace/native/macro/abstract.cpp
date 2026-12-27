@@ -42,9 +42,10 @@ Abstracted abstract_design(const Design &src, std::span<const NodeInfo> info,
       items.push_back({i, -1, -1, i < src.num_movable});
   for (int b = 0; b < int(t.blockages.size()); ++b)
     items.push_back({-1, -1, b, false});
-  std::stable_sort(
-      items.begin(), items.end(),
-      [](const Item &a, const Item &b) { return a.movable > b.movable; });
+  std::stable_sort(items.begin(), items.end(),
+                   [](const Item &lhs, const Item &rhs) {
+                     return lhs.movable > rhs.movable;
+                   });
   for (const auto &item : items) {
     int index = d.node_x.size();
     double x, y, w, h, hx = 0, hy = 0;
