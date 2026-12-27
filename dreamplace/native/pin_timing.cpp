@@ -102,6 +102,42 @@ void validate_pin_timing(const Design &d) {
     }
   }
 }
+double pin_timing_length(const Design &d) {
+  if (!d.pin_timing || !d.pin_timing->enabled())
+    return 0;
+  const auto &timing = *d.pin_timing;
+  const auto x = [&](size_t p) {
+    return d.node_x[d.pin2node[p]] + d.pin_offset_x[p];
+  };
+  const auto y = [&](size_t p) {
+    return d.node_y[d.pin2node[p]] + d.pin_offset_y[p];
+  };
+  std::vector<bool> suppressed;
+  std::vector<double> mass;
+  if (!timing.gap_pulls.empty()) {
+    suppressed.resize(timing.weight.size());
+    mass.resize(timing.weight.size());
+    for (const auto &pull : timing.gap_pulls)
+      for (int p : pull.suppressed_sinks)
+        suppressed[p] = true;
+  }
+  double length = 0;
+  for (size_t p = 0; p < timing.weight.size(); ++p) {
+    if (timing.weight[p] == 0)
+      continue;
+    const size_t driver = timing.driver[p];
+    if (!mass.empty())
+      mass[driver] += timing.weight[p];
+    if (suppressed.empty() || !suppressed[p])
+      length += timing.weight[p] *
+                (std::abs(x(p) - x(driver)) + std::abs(y(p) - y(driver)));
+  }
+  for (const auto &pull : timing.gap_pulls)
+    length += mass[pull.driver] * pull.fraction *
+              (std::abs(x(pull.driver) - pull.x) +
+               std::abs(y(pull.driver) - pull.y));
+  return timing.coefficient * length;
+}
 Gradient pin_timing_force(const Design &d, double gamma) {
   require(std::isfinite(gamma) && gamma > 0, "invalid pin timing smoothing");
   validate_pin_timing(d);

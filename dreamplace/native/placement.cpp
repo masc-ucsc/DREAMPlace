@@ -1566,7 +1566,6 @@ GpState rebind_state(const Design &design, const GpState &old,
   next.route_external_unroutable_nets = next.route_external_blocked_pins = 0;
   next.physical = design;
   next.pin_timing = design.pin_timing;
-  next.pin_timing_seen = design.pin_timing && design.pin_timing->enabled();
   next.density_reservations = design.density_reservations;
   next.reservation_accounting = !design.density_reservations.empty();
   next.rebound_fillers = true;
@@ -2936,8 +2935,6 @@ Result place(Design &design, const Options &options, GpState *state,
         !o.macro_align_weight && !macro_routing &&
         !(o.macro_pull_update && o.macro_pull_interval > 0);
     double best_feasible_hpwl = std::numeric_limits<double>::infinity();
-    bool pin_timing_seen = (warm && state->pin_timing_seen) ||
-                           (d.pin_timing && d.pin_timing->enabled());
     std::vector<MacroPull> macro_pulls = o.magnet_runtime
                                              ? o.magnet_runtime->macro_pulls
                                              : std::vector<MacroPull>{};
@@ -2969,8 +2966,8 @@ Result place(Design &design, const Options &options, GpState *state,
     // raw coordinates is only meaningful while nothing outside this call
     // observes the trajectory and the post-feasibility objective is
     // wirelength plus density/routing continuation; macro-stage alignment and
-    // centroid objectives, relative order, cohesion and pin timing are not
-    // measured by the selection cost.
+    // centroid objectives, relative order and cohesion are not measured by the
+    // selection cost.
     struct PostDensitySample {
       std::vector<double> x, y;
       double cost = 0, violation = 0, density_weight = 0, excess = 0;
@@ -3032,6 +3029,19 @@ Result place(Design &design, const Options &options, GpState *state,
         }
       }
       return chosen;
+    };
+    // What the retained samples are compared by: the wirelength and what the
+    // host adds to it. A solve that pulls critical pins together makes other
+    // nets longer on purpose, and after the density target it can lose that
+    // gain again, so the pull counts like the nets it competes with.
+    const auto selection_cost_of = [&](Design &physical, double length) {
+      physical.pin_timing = d.pin_timing;
+      return length + detail::pin_timing_length(physical) +
+             (fixed_macro_weight > 0
+                  ? detail::fixed_macro_overlap(physical, o.bins_x, o.bins_y,
+                                                fixed_macro_weight)
+                        .value
+                  : 0);
     };
     // A saved point belongs to the objective, netlist and routing model it was
     // measured under; every reset of the classic feasible point resets both.
@@ -3160,7 +3170,6 @@ Result place(Design &design, const Options &options, GpState *state,
       s.restart = restart;
       s.last_checkpoint = last_checkpoint;
       s.checkpoint_invoked = checkpoint_invoked;
-      s.pin_timing_seen = pin_timing_seen;
       s.movable_holds = movable_holds;
       s.movable_updates_retired = movable_updates_retired;
       s.x = x;
@@ -3219,7 +3228,6 @@ Result place(Design &design, const Options &options, GpState *state,
       restart = saved.restart;
       last_checkpoint = saved.last_checkpoint;
       checkpoint_invoked = saved.checkpoint_invoked;
-      pin_timing_seen = saved.pin_timing_seen;
       movable_holds = std::forward<State>(saved).movable_holds;
       movable_updates_retired = saved.movable_updates_retired;
       movable_updates_active = o.movable_update && o.movable_interval > 0 &&
@@ -3242,7 +3250,7 @@ Result place(Design &design, const Options &options, GpState *state,
     struct RetainedCheckpoint {
       Design design, model;
       GpState state;
-      bool restart = false, pin_timing_seen = false;
+      bool restart = false;
       double overflow = 0;
       std::vector<double> sx, sy, ox, oy, ratio;
       double effective_filler_area = 0;
@@ -3283,7 +3291,7 @@ Result place(Design &design, const Options &options, GpState *state,
         OptimizerHash h;
         h.fields(signature, global_next, first, finishing, max_iter, forced_until,
                  wirelength_epoch, restart, last_checkpoint, checkpoint_invoked,
-                 movable_updates_active, movable_updates_retired, pin_timing_seen,
+                 movable_updates_active, movable_updates_retired,
                  density_weight, density_initialized, t, alpha, previous_hpwl,
                  previous_overflow, held_overflow, macro_cell_scale, macro_pull_changed,
                  convergence.checkpoint_milestone, convergence.density_iteration,
@@ -4830,7 +4838,6 @@ Result place(Design &design, const Options &options, GpState *state,
           // Rollback excludes routability: its saved route decisions are inert.
           restore_state(s);
           restart = saved.restart;
-          pin_timing_seen = saved.pin_timing_seen;
           spread_mobility = make_spread_mobility();
           r.overflow = saved.overflow;
           r.objective_converged = r.converged = false;
@@ -5090,8 +5097,6 @@ Result place(Design &design, const Options &options, GpState *state,
             d.density_reservations = candidate.density_reservations;
             if (reservations_changed)
               fixed_reservation_charge.reset();
-            pin_timing_seen =
-                pin_timing_seen || (d.pin_timing && d.pin_timing->enabled());
             if (pin_timing_changed || reservations_changed) {
               forget_feasible();
             }
@@ -5252,13 +5257,7 @@ Result place(Design &design, const Options &options, GpState *state,
                      exclusion_scale, true, &r.overflow_floor);
         const double excess = excess_overflow(r.overflow, r.overflow_floor);
         const double current_hpwl = hpwl(physical);
-        const double selection_cost =
-            current_hpwl +
-            (fixed_macro_weight > 0
-                 ? detail::fixed_macro_overlap(physical, o.bins_x, o.bins_y,
-                                               fixed_macro_weight)
-                       .value
-                 : 0);
+        const double selection_cost = selection_cost_of(physical, current_hpwl);
         if (guard_runaway && global_iter >= 39) {
           if (r.overflow < least_overflow - 1e-4) {
             least_overflow = r.overflow;
@@ -5289,7 +5288,7 @@ Result place(Design &design, const Options &options, GpState *state,
             }
           }
         }
-        if (keep_feasible && !pin_timing_seen && opacity_settled &&
+        if (keep_feasible && opacity_settled &&
             global_iter >= 39 && inflated_ratio == 1 &&
             (!fixed_macro_weight || progress >= 1) &&
             excess <= o.stop_overflow && selection_cost < best_feasible_hpwl) {
@@ -5507,8 +5506,8 @@ Result place(Design &design, const Options &options, GpState *state,
           }
           break;
         }
-        const bool post_sample = track_post_density && !pin_timing_seen &&
-                                 (geometry_ready || !post_best.empty());
+        const bool post_sample =
+            track_post_density && (geometry_ready || !post_best.empty());
         double post_violation = 0;
         if (post_sample && o.routability) {
           // Score this sample on the current geometry. The inflation
@@ -5585,7 +5584,7 @@ Result place(Design &design, const Options &options, GpState *state,
         // is a phase handoff, never evidence that the route target was met.
         if (o.routability && o.post_density_factor && geometry_ready &&
             !state && !o.magnet_runtime && !o.trial_tuning && !centroids &&
-            !o.movable_update && !o.macro_pull_update && !pin_timing_seen &&
+            !o.movable_update && !o.macro_pull_update &&
             !o.macro_align_weight && !fixed_macro_weight &&
             !(o.cohesion_weight && !o.cohesion_auxiliary) && !o.order_weight && !macro_routing &&
             !o.route.probe && global_iter + 1 < offset + o.max_iterations &&
@@ -5595,15 +5594,15 @@ Result place(Design &design, const Options &options, GpState *state,
                                                          size_t(d.num_movable)),
                          [](auto macro) { return macro != 0; })) {
           const auto first = r.history.end() - 6;
-          double min_hpwl = first->hpwl, max_hpwl = first->hpwl;
+          double min_cost = first->wire_cost(), max_cost = min_cost;
           double min_inflation = first->inflation_area_ratio;
           double max_inflation = min_inflation;
           double early_route = std::numeric_limits<double>::infinity();
           double late_route = early_route;
           bool unchanged = first->iteration > last_checkpoint;
           for (auto sample = first; sample != r.history.end(); ++sample) {
-            min_hpwl = std::min(min_hpwl, sample->hpwl);
-            max_hpwl = std::max(max_hpwl, sample->hpwl);
+            min_cost = std::min(min_cost, sample->wire_cost());
+            max_cost = std::max(max_cost, sample->wire_cost());
             min_inflation =
                 std::min(min_inflation, sample->inflation_area_ratio);
             max_inflation =
@@ -5618,7 +5617,7 @@ Result place(Design &design, const Options &options, GpState *state,
             best = std::min(best, sample->route_overflow);
           }
           if (unchanged && first->iteration + 100 <= global_iter + 1 &&
-              max_hpwl - min_hpwl <= .01 * std::max(max_hpwl, 1e-12) &&
+              max_cost - min_cost <= .01 * std::max(max_cost, 1e-12) &&
               max_inflation - min_inflation <= .01 * max_inflation &&
               late_route >= .99 * early_route) {
             r.route_stalled = true;
@@ -5633,7 +5632,7 @@ Result place(Design &design, const Options &options, GpState *state,
         // scheduled objectives must finish their own transitions first.
         if (o.adaptive_density && o.post_density_factor && !state &&
             !o.magnet_runtime && !o.trial_tuning && !centroids &&
-            !o.movable_update && !o.macro_pull_update && !pin_timing_seen &&
+            !o.movable_update && !o.macro_pull_update &&
             !o.macro_align_weight && !fixed_macro_weight &&
             !(o.cohesion_weight && !o.cohesion_auxiliary) && !o.order_weight && !macro_routing &&
             !o.route.probe && opacity_settled &&
@@ -5648,12 +5647,12 @@ Result place(Design &design, const Options &options, GpState *state,
                                                          size_t(d.num_movable)),
                          [](auto macro) { return macro != 0; })) {
           const auto first = r.history.end() - 6;
-          double min_hpwl = first->hpwl, max_hpwl = first->hpwl;
+          double min_cost = first->wire_cost(), max_cost = min_cost;
           double min_overflow = first->overflow, max_overflow = first->overflow;
           bool unchanged = first->iteration > last_checkpoint;
           for (auto sample = first; sample != r.history.end(); ++sample) {
-            min_hpwl = std::min(min_hpwl, sample->hpwl);
-            max_hpwl = std::max(max_hpwl, sample->hpwl);
+            min_cost = std::min(min_cost, sample->wire_cost());
+            max_cost = std::max(max_cost, sample->wire_cost());
             min_overflow = std::min(min_overflow, sample->overflow);
             max_overflow = std::max(max_overflow, sample->overflow);
             unchanged &= sample->inflation_area_ratio == 1;
@@ -5664,7 +5663,7 @@ Result place(Design &design, const Options &options, GpState *state,
           if (unchanged && first->iteration + 100 <= global_iter + 1 &&
               first->density_weight > 0 &&
               density_weight >= 4 * first->density_weight &&
-              max_hpwl - min_hpwl <= .01 * std::max(max_hpwl, 1e-12) &&
+              max_cost - min_cost <= .01 * std::max(max_cost, 1e-12) &&
               max_overflow - min_overflow <= .01 * max_overflow) {
             r.density_stalled = true;
             break;
@@ -5724,7 +5723,6 @@ Result place(Design &design, const Options &options, GpState *state,
                                                  model,
                                                  save_state(global_iter + 1),
                                                  restart,
-                                                 pin_timing_seen,
                                                  r.overflow,
                                                  sx,
                                                  sy,
@@ -5796,7 +5794,7 @@ Result place(Design &design, const Options &options, GpState *state,
       r.density_stalled = true;
       r.converged = false;
     } else
-    if (keep_feasible && !pin_timing_seen && inflated_ratio == 1 &&
+    if (keep_feasible && inflated_ratio == 1 &&
         !best_feasible_x.empty()) {
       x = std::move(best_feasible_x);
       y = std::move(best_feasible_y);
@@ -5816,13 +5814,7 @@ Result place(Design &design, const Options &options, GpState *state,
           o.macro_transparency.always, exclusion_scale, true, &floor);
       const double last_excess = excess_overflow(last_overflow, floor);
       const bool last_feasible = last_excess <= o.stop_overflow;
-      const double last_cost =
-          hpwl(physical) +
-          (fixed_macro_weight > 0
-               ? detail::fixed_macro_overlap(physical, o.bins_x, o.bins_y,
-                                             fixed_macro_weight)
-                     .value
-               : 0);
+      const double last_cost = selection_cost_of(physical, hpwl(physical));
       double last_violation = 0;
       if (o.routability) {
         last_violation = std::max(

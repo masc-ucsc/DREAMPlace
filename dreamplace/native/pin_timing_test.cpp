@@ -314,6 +314,25 @@ PinTiming gap_timing(bool critical = false) {
     timing.gap_pulls[0].suppressed_sinks = {1};
   return timing;
 }
+void length_without_smoothing() {
+  // What the solver's samples are compared by: the value that the smoothed
+  // objective tends to, with straight pairs, gap pulls and suppressed pairs.
+  for (int kind : {0, 1, 2}) {
+    auto d = network();
+    d.pin_timing = kind ? gap_timing(kind == 2) : selective();
+    const double length = detail::pin_timing_length(d);
+    check(length > 0, "weighted pins have no length");
+    near(detail::pin_timing_force(d, 1e-3).value, length, 1e-9,
+         "length differs from the unsmoothed objective");
+    d.pin_timing->coefficient *= 3;
+    near(detail::pin_timing_length(d), 3 * length, 1e-9,
+         "length ignores the coefficient");
+  }
+  auto d = network();
+  near(detail::pin_timing_length(d), 0, 0, "no timing pins, but a length");
+  d.pin_timing = selective(0);
+  near(detail::pin_timing_length(d), 0, 0, "disabled timing has a length");
+}
 void gap_gradient_translation_and_units() {
   for (bool critical : {false, true}) {
     auto d = network();
@@ -525,6 +544,7 @@ int main() {
     gp_integration_and_disabled_replay();
     checkpoint_and_atomicity();
     continuation_and_topology();
+    length_without_smoothing();
     gap_gradient_translation_and_units();
     gap_two_pin_oracle();
     gap_validation_and_limits();
@@ -534,5 +554,5 @@ int main() {
     std::cerr << "FAIL: " << e.what() << '\n';
     return 1;
   }
-  std::cout << "13 pin/gap timing numerical, mapping and GP checks passed\n";
+  std::cout << "14 pin/gap timing numerical, mapping and GP checks passed\n";
 }

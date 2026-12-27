@@ -1081,6 +1081,14 @@ Weight/topology updates reset stability but never the deadline. External
 distinguishes objective convergence, host timing availability and continuation
 budget exhaustion. LiveHD enables this policy with factor four by default.
 
+The continuation keeps its best samples and returns one of them when the last
+iterate has drifted from it (`Options::post_density_patience`). Samples are
+compared by weighted HPWL plus the pull between critical pins
+(`Design::pin_timing`, measured by `detail::pin_timing_length`). The density
+weight keeps growing after its target is met, so a solve whose pull counted only
+in the forces would spread cells until the iteration limit. New pin timing, like
+new net weights, starts the record again.
+
 ### Density-gated host timing checkpoints
 
 `Options::checkpoint_after_density` is opt-in (false by default). With an active

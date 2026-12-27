@@ -789,6 +789,8 @@ struct GpSample {
   int filler_count = 0;
   double filler_area = 0, filler_size_x = 0, filler_size_y = 0;
   double pin_timing_cost = 0;
+  // The part of the objective that wires add: nets and pulled pin pairs.
+  double wire_cost() const { return hpwl + pin_timing_cost; }
   double reserved_area = 0, materialized_reserved_area = 0;
   double effective_filler_area = 0;
   double overflow_floor = 0;
@@ -911,7 +913,7 @@ struct GpState {
   // fixed-macro penalties, fillers, or the lifetime of the placement session.
   int wirelength_epoch = 0;
   // Pending callback effects must survive a pause exactly at a checkpoint.
-  bool restart = false, checkpoint_invoked = false, pin_timing_seen = false;
+  bool restart = false, checkpoint_invoked = false;
   bool movable_updates_retired = false;
   int last_checkpoint = -1;
   std::vector<int> movable_holds;
@@ -1085,6 +1087,9 @@ inline Footprint scaled_footprint(const Design &d, int i, double scale) {
 // No density charge or physical topology is added.
 void validate_pin_timing(const Design &);
 Gradient pin_timing_force(const Design &, double gamma);
+// The same sum without smoothing, what the force tends to for a small gamma:
+// comparable with hpwl().
+double pin_timing_length(const Design &);
 // Raw gradients compensate the GP preconditioner so equal target offsets
 // produce equal pull-induced center steps across physical macro sizes.
 struct MacroPullForce {

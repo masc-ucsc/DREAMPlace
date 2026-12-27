@@ -565,25 +565,41 @@ void post_density_plateau_keeps_best_feasible_iterate() {
     detail::accumulate_overflow(route);
     return route;
   };
-  auto kept = initial;
-  const auto result = place(kept, options);
-  check(result.post_density_plateau && !result.objective_converged &&
-            !result.converged && result.iterations < options.max_iterations,
-        "post-density drift ran on to the iteration cap");
-  // With a constant route score the first feasible sample may be the best.
-  check(result.density_iteration > 0 &&
-            result.post_density_best_iteration >= result.density_iteration &&
-            result.selected_iteration == result.post_density_best_iteration,
-        "post-density plateau did not return its retained sample");
-  const auto selected = std::find_if(
-      result.history.begin(), result.history.end(),
-      [&](const auto &s) { return s.iteration == result.selected_iteration; });
-  check(selected != result.history.end() &&
-            selected->overflow <= options.stop_overflow &&
-            std::abs(hpwl(kept) - selected->hpwl) <=
-                1e-9 * std::max(1., selected->hpwl) &&
-            selected->hpwl * 1.05 < result.history.back().hpwl,
-        "returned placement is not the retained feasible sample");
+  // A pull between the pins of a few nets is one more part of the wire cost.
+  // It must not let the drift go on.
+  for (const double pull : {0., 2.}) {
+    auto kept = initial;
+    if (pull > 0) {
+      PinTiming timing{std::vector<int>(kept.pin2node.size(), -1),
+                       std::vector<double>(kept.pin2node.size(), 0), pull};
+      for (int net = 0; net < cells; net += 3) {
+        timing.driver[2 * net + 1] = 2 * net;
+        timing.weight[2 * net + 1] = 1;
+      }
+      kept.pin_timing = timing;
+    }
+    const auto result = place(kept, options);
+    check(result.post_density_plateau && !result.objective_converged &&
+              !result.converged && result.iterations < options.max_iterations,
+          "post-density drift ran on to the iteration cap");
+    // With a constant route score the first feasible sample may be the best.
+    check(result.density_iteration > 0 &&
+              result.post_density_best_iteration >= result.density_iteration &&
+              result.selected_iteration == result.post_density_best_iteration,
+          "post-density plateau did not return its retained sample");
+    const auto selected =
+        std::find_if(result.history.begin(), result.history.end(),
+                     [&](const auto &s) {
+                       return s.iteration == result.selected_iteration;
+                     });
+    check(selected != result.history.end() &&
+              selected->overflow <= options.stop_overflow &&
+              std::abs(hpwl(kept) - selected->hpwl) <=
+                  1e-9 * std::max(1., selected->hpwl) &&
+              (selected->pin_timing_cost > 0) == (pull > 0) &&
+              selected->wire_cost() * 1.05 < result.history.back().wire_cost(),
+          "returned placement is not the retained feasible sample");
+  }
   options.post_density_patience = 0;
   auto legacy = initial;
   const auto last = place(legacy, options);
