@@ -66,7 +66,7 @@ Gradient LocalDensity::gradient(const Design &d, bool macros_only,
   if (rho.size() != size_t(bins_ * bins_)) {
     throw std::invalid_argument("invalid local density source");
   }
-  std::vector<double> phi, fx, fy;
+  std::vector<double> fx, fy;
   // Cloud-in-cell scatter and its transpose gather suppress bin-boundary jumps.
   const auto visit = [&](int i, auto fn) {
     const double px =
@@ -120,7 +120,7 @@ Gradient LocalDensity::gradient(const Design &d, bool macros_only,
       rho[b] = std::max(0., rho[b] - target_ * std::max(0., 1 - blocked[b]));
     }
   }
-  solver_.solve(rho, phi, fx, fy);
+  solver_.solve(rho, fx, fy);
   Gradient g;
   g.x.resize(d.node_x.size());
   g.y.resize(d.node_y.size());

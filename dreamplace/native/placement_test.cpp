@@ -2997,6 +2997,91 @@ void macro_sized_virtual_fillers() {
   options.filler_macro_fraction = 1.01;
   rejects([&] { place(design, options); });
 }
+// A nearly empty core with the cells in the channels between memories. A cap on
+// the particles may not make the whitespace charge coarser than the grid: the
+// cells then find room much later, while the density weight keeps growing.
+void capped_fillers_cover_the_grid() {
+  Design design;
+  design.layout = {0, 0, 1024, 1024, 1, 4};
+  const int chain = 25, side = 5, cells = 2 * side * (side - 1) * chain;
+  const double pitch = 1024. / side, body = pitch - 24;
+  design.num_movable = cells;
+  design.node_x.assign(cells, 0);
+  design.node_y.assign(cells, 0);
+  design.node_size_x.assign(cells, 2);
+  design.node_size_y.assign(cells, 4);
+  design.node_macro.assign(cells, 0);
+  for (int i = 0; i < side * side; ++i) {
+    design.node_x.push_back(i / side * pitch + 12);
+    design.node_y.push_back(i % side * pitch + 12);
+    design.node_size_x.push_back(body);
+    design.node_size_y.push_back(body);
+    design.node_macro.push_back(1);
+  }
+  const auto connect = [&](int a, int b) {
+    for (int node : {a, b}) {
+      design.flat_net2pin.push_back(int(design.pin2node.size()));
+      design.pin2node.push_back(node);
+      design.pin_offset_x.push_back(node < cells ? 1 : body / 2);
+      design.pin_offset_y.push_back(node < cells ? 2 : body / 2);
+    }
+    design.flat_net2pin_start.push_back(int(design.flat_net2pin.size()));
+    design.net_weights.push_back(1);
+  };
+  design.flat_net2pin_start.assign(1, 0);
+  // A chain of cells from every memory to its right and its upper neighbour.
+  int cell = 0;
+  for (int i = 0; i < side * side; ++i) {
+    for (const int next : {i / side + 1 < side ? i + side : -1,
+                           i % side + 1 < side ? i + 1 : -1}) {
+      if (next < 0) {
+        continue;
+      }
+      int last = cells + i;
+      for (int k = 0; k < chain; ++k, ++cell) {
+        design.node_x[cell] = (i / side + next / side + 1) * pitch / 2;
+        design.node_y[cell] = (i % side + next % side + 1) * pitch / 2;
+        connect(last, cell);
+        last = cell;
+      }
+      connect(last, cells + next);
+    }
+  }
+  design.build_maps();
+  Options options;
+  options.max_iterations = options.min_iterations = 500;
+  options.bins_x = options.bins_y = 128;
+  options.legalize = options.detailed_place = false;
+  options.add_fillers = options.scale_macro_density = true;
+  options.target_density = .5;
+  options.filler_max_count = 200;
+  auto coarse = design;
+  const auto capped = place(coarse, options);
+  check(capped.filler_count == 200 && capped.filler_count_limited,
+        "the particle cap was not applied");
+  options.filler_min_per_bin = 1;
+  auto fine = design;
+  const auto covered = place(fine, options);
+  check(covered.filler_count_limited &&
+            covered.filler_size_x * covered.filler_size_y <=
+                options.target_density * 8 * 8 * (1 + 1e-9),
+        "a capped particle is larger than a bin of whitespace");
+  check(std::abs(covered.filler_area - capped.filler_area) <=
+            capped.filler_size_x * capped.filler_size_y,
+        "the particle size changed the whitespace charge");
+  check(covered.overflow < .85 * capped.overflow,
+        "particles that cover the grid did not make room sooner");
+  // The other whitespace budget gives an empty bin another charge.
+  options.filler_cell_space = true;
+  options.target_density = .2;
+  options.max_iterations = options.min_iterations = 1;
+  auto sparse = design;
+  const double free_bins = (1024. * 1024 - side * side * body * body) / (8 * 8);
+  check(std::abs(place(sparse, options).filler_count / free_bins - 1) < .01,
+        "the particles per bin depend on the density");
+  options.filler_min_per_bin = -1;
+  rejects([&] { place(fine, options); });
+}
 void gp_ab_search() {
   GpSearch policy;
   std::string why;
@@ -3376,6 +3461,7 @@ int main() {
     size_neutral_macro_pull();
     macro_pull_length();
     macro_sized_virtual_fillers();
+    capped_fillers_cover_the_grid();
     gp_ab_search();
     virtual_macro_pulls();
     macro_pull_cap_and_density_margin();

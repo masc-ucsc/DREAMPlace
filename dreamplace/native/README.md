@@ -8,9 +8,13 @@ No submodule initialization or pip installation is needed for the Bazel build.
 
 The Poisson transform keeps each output's reduction order while traversing
 adjacent grid lanes in its inner loops. This permits SIMD without reassociating
-floating-point sums; placement defaults and the transform's complexity stay
-unchanged. `spectral_test` checks manufactured Neumann solutions on square and
-rectangular grids. For a repeatable kernel measurement:
+floating-point sums. Power-of-two grids above 64 bins use a fast transform: a
+DCT of `n` values takes one complex transform of length `n` that carries two
+lines, and blocks of adjacent lines go through it together. Its result does not
+depend on the number of threads. `spectral_test` checks both against
+manufactured Neumann solutions, and the fast one against the dense sums for
+every power of two up to 256.
+For a repeatable kernel measurement:
 
 ```sh
 bazel run -c opt //dreamplace/native:spectral_bench -- 1500 64 64 /tmp/fields.bin
@@ -41,13 +45,17 @@ Virtual fillers (`add_fillers`) are internal movable density particles with no
 pins or nets. They have density footprints, but occupy no physical sites: they
 are removed before legalization and never appear in host callbacks or output.
 `filler_max_count=0` retains the legacy sizing/count limit; a positive cap
-(up to one million) sizes particles from the central 90% of standard-cell
+(up to 100 million) sizes particles from the central 90% of standard-cell
 widths/heights, excluding macros, then enlarges both dimensions to bound work in
-sparse cores. `filler_area_fraction=1` supplies the full target-density whitespace
-charge; smaller positive fractions allow an explicit ablation. Neither option
-changes the supplied outline. Timing/netlist and terminal callbacks see only
-real nodes. Internal particles retain positions through buffer insert/remove
-checkpoints, with routability charge compensation tracking the changed area.
+sparse cores. `filler_min_per_bin` raises the cap to that many particles per bin
+of whitespace on the grid the solve really uses: particles larger than a bin
+make room for the cells late, and the growing density weight then pulls the
+wires apart. `filler_area_fraction=1` supplies the full target-density
+whitespace charge; smaller positive fractions allow an explicit ablation.
+Neither option changes the supplied outline. Timing/netlist and terminal
+callbacks see only real nodes. Internal particles retain positions through
+buffer insert/remove checkpoints, with routability charge compensation tracking
+the changed area.
 
 `Options::macro_cell_density_weight` defaults to zero. Positive values add
 standard-cell pressure to movable macros by integrating the screened field
@@ -76,8 +84,8 @@ macro-pitch `automatic_bins` control remains separate. `auxiliary_bins=0`
 follows density bins; a positive value keeps RUDY, macro routing pressure and
 LG/DP on an independent grid, as the LiveHD integration does.
 
-The adaptive global field and local field use an internal radix-2 FFT DCT
-implementation; no new dependency is needed. `PoissonSolver` retains the
+The adaptive global field and local field use an internal fast DCT (radix 4,
+power-of-two lengths); no new dependency is needed. `PoissonSolver` retains the
 original dense transform by default and falls back to it for non-power-of-two
 shapes. Manufactured-solution tests exercise both paths. The screened field's
 zero mode is discarded because it supplies no force.
@@ -376,8 +384,8 @@ The global loop uses the upstream merged weighted-average wirelength and
 stretched-density/electric-force CPU kernels, with C++ Nesterov extrapolation,
 preconditioning, gamma/density-weight schedules and filler insertion. The
 Poisson solve uses a separable orthonormal DCT, with no FFT dependency. It costs
-`O(nx * ny * (nx + ny))`; the default grid is 32 by 32. This plain DCT is a
-portable starting point, not a large-design performance claim.
+`O(nx * ny * (nx + ny))` up to 64 bins or when a side is not a power of two, and
+`O(nx * ny * log(nx * ny))` otherwise; the default grid is 32 by 32.
 
 Full mode applies Hannan/LP macro legalization, greedy and Abacus cell
 legalization, then k-reorder, auction-based independent-set matching, and global
@@ -723,7 +731,7 @@ height. `automatic_bins` resolves a 32–64 power-of-two grid from the smallest
 physical macro dimension before halo padding (four mean cell pitches when no
 macros are identified). `exact_macro_density` removes macro smoothing; standard
 cells retain the sqrt(2)-bin floor. The Poisson solver still uses the existing
-separable direct DCT loops; no FFT dependency is introduced.
+separable direct DCT loops for these grids; no FFT dependency is introduced.
 
 `scale_macro_density` charges movable macros at `target_density`, uses that
 same charge in exact overflow, and adjusts filler area consistently. Without

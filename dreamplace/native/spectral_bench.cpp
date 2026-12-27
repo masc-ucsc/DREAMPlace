@@ -15,7 +15,9 @@ int main(int argc, char **argv) {
             ny = argc > 3 ? std::atoi(argv[3]) : nx;
   if (loops < 1)
     return 2;
-  DreamPlace::native::PoissonSolver solver(nx, ny, 101.7, 83.3);
+  // As the placer: dense sums up to 64 bins, then the fast transform.
+  DreamPlace::native::PoissonSolver solver(nx, ny, 101.7, 83.3,
+                                           nx > 64 || ny > 64);
   std::vector<double> rho(nx * ny), phi, fx, fy;
   for (int i = 0; i < nx * ny; ++i)
     rho[i] = std::sin(i * .73) + std::cos(i * .17);

@@ -605,6 +605,8 @@ void options_check(const Options &o) {
           o.macro_density_pull_range > 0 && o.macro_density_pull_range <= 32,
       "invalid macro density pull controls");
   require(o.filler_max_count >= 0 && o.filler_max_count <= 100000000 &&
+              finite(o.filler_min_per_bin) && o.filler_min_per_bin >= 0 &&
+              o.filler_min_per_bin <= 64 &&
               finite(o.filler_macro_fraction) && o.filler_macro_fraction >= 0 &&
               o.filler_macro_fraction <= 1 &&
               !(o.filler_macro_fraction > 0 && o.filler_width > 0) &&
@@ -1984,6 +1986,9 @@ Result place(Design &design, const Options &options, GpState *state,
     salt(std::bit_cast<std::uint64_t>(o.filler_cell_scale));
     salt(std::bit_cast<std::uint64_t>(o.filler_bin_fraction));
     salt(o.filler_max_count);
+    if (o.filler_min_per_bin > 0) {
+      salt(std::bit_cast<std::uint64_t>(o.filler_min_per_bin));
+    }
     salt(std::bit_cast<std::uint64_t>(o.filler_area_fraction));
     if (o.filler_cell_space) {
       salt(0x63656c6c73706163ULL);
@@ -2452,18 +2457,23 @@ Result place(Design &design, const Options &options, GpState *state,
                                 : std::min(height, dy * o.filler_bin_fraction);
       fw = std::clamp(fw, l.site_width, std::max(l.site_width, max_fw));
       fh = std::clamp(fh, l.row_height, std::max(l.row_height, max_fh));
-      if (o.filler_max_count > 0 &&
-          target_area > fw * fh * o.filler_max_count) {
+      // The charge that an empty bin gets.
+      const double bin_charge =
+          (o.filler_cell_space ? 1 - o.target_density : o.target_density) * dx *
+          dy * o.filler_area_fraction;
+      const double most_fillers = std::max(
+          double(o.filler_max_count),
+          bin_charge > 0
+              ? std::ceil(o.filler_min_per_bin * target_area / bin_charge)
+              : 0.);
+      if (o.filler_max_count > 0 && target_area > fw * fh * most_fillers) {
         r.filler_count_limited = true;
-        const double scale =
-            std::sqrt(target_area / (fw * fh * o.filler_max_count));
+        const double scale = std::sqrt(target_area / (fw * fh * most_fillers));
         fw = std::min(width, fw * scale);
         fh = std::min(height, fh * scale);
         // Compensate if one dimension hit the outline before the other.
-        fw = std::min(width,
-                      std::max(fw, target_area / (fh * o.filler_max_count)));
-        fh = std::min(height,
-                      std::max(fh, target_area / (fw * o.filler_max_count)));
+        fw = std::min(width, std::max(fw, target_area / (fh * most_fillers)));
+        fh = std::min(height, std::max(fh, target_area / (fw * most_fillers)));
       }
       if (o.magnet_runtime) {
         // Contraction preserves padded macro area, but changes node count.
@@ -2491,7 +2501,7 @@ Result place(Design &design, const Options &options, GpState *state,
       }
       double desired = std::floor(target_area / (fw * fh));
       if (o.filler_max_count > 0) {
-        desired = std::min(desired, double(o.filler_max_count));
+        desired = std::min(desired, most_fillers);
       }
       desired = std::max(desired, double(retained));
       require(desired <= double(std::numeric_limits<int>::max() - original),
@@ -2725,7 +2735,7 @@ Result place(Design &design, const Options &options, GpState *state,
           model, o.local_density_bins, o.local_density_range, local_target,
           o.num_threads);
     }
-    std::vector<double> map, phi, fx, fy, reserved_map;
+    std::vector<double> map, fx, fy, reserved_map;
     bool reservation_map_dirty = true;
     auto x = d.node_x, y = d.node_y, prev_x = x, prev_y = y;
     std::vector<double> old_gx(n), old_gy(n), old_ex(n), old_ey(n);
@@ -4092,7 +4102,7 @@ Result place(Design &design, const Options &options, GpState *state,
         }
       }
       const auto poisson_start = std::chrono::steady_clock::now();
-      solver.solve(map, phi, fx, fy);
+      solver.solve(map, fx, fy);
       r.poisson_seconds += std::chrono::duration<double>(
                                std::chrono::steady_clock::now() - poisson_start)
                                .count();

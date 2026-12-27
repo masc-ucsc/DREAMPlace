@@ -675,6 +675,11 @@ struct Options {
   // Optional particle count guard. Zero derives count from area and resolution.
   // A positive cap enlarges both dimensions, never the physical design.
   int filler_max_count = 0;
+  // The cap leaves at least this many particles per bin of whitespace charge.
+  // Particles larger than a bin leave gaps in that charge, and in a nearly
+  // empty core the cells drift apart to fill them. Zero keeps the bare cap.
+  // A continued solve keeps the size of its particles, also on a finer grid.
+  double filler_min_per_bin = 0;
   double filler_area_fraction = 1; // whitespace charge multiplier, (0,2]
   bool filler_cell_space =
       false; // budget: (1-target_density) * non-macro space
@@ -955,10 +960,10 @@ struct GpState {
 // identity; fixed bodies and the core origin/site/row lattice must remain.
 // Keeps private particles, density normalization and the accumulated clock. The
 // next nonzero slice appends deterministic particles if its whitespace budget
-// needs more, up to filler_max_count; retained particle positions and
-// footprints remain. Invalidates momentum and convergence samples for the
-// edited model. Passing this to place() is atomic with the placement call (also
-// at zero steps).
+// needs more, up to the larger of filler_max_count and filler_min_per_bin per
+// bin of whitespace; retained particle positions and footprints remain.
+// Invalidates momentum and convergence samples for the edited model. Passing
+// this to place() is atomic with the placement call (also at zero steps).
 struct GpRebind {
   std::vector<int> previous_node;
   // Discard the old objective's density penalty, retaining particles and clock.

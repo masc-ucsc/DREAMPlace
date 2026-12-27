@@ -8,15 +8,59 @@
 #include <utility>
 #include <vector>
 
+namespace {
+// Every length of the fast transform up to 256, also those whose lines do not
+// fill a block, against the dense sums. The field alone has the same bits.
+bool fast_matches_dense() {
+  for (int nx = 2; nx <= 256; nx *= 2) {
+    for (int ny = 2; ny <= 256; ny *= 2) {
+      std::vector<double> rho(nx * ny);
+      for (int i = 0; i < nx * ny; ++i) {
+        rho[i] = std::sin(1.7 * i) + (i % 7 == 3 ? 2. : 0.);
+      }
+      for (double screening : {0., .9}) {
+        const DreamPlace::native::PoissonSolver dense(nx, ny, 5.1, 3.7, false,
+                                                      screening);
+        const DreamPlace::native::PoissonSolver fast(nx, ny, 5.1, 3.7, true,
+                                                     screening);
+        std::vector<double> want[3], got[3], field[2];
+        dense.solve(rho, want[0], want[1], want[2]);
+        fast.solve(rho, got[0], got[1], got[2]);
+        fast.solve(rho, field[0], field[1]);
+        if (field[0] != got[1] || field[1] != got[2]) {
+          std::cerr << "The field depends on the potential's transform\n";
+          return false;
+        }
+        for (int k = 0; k < 3; ++k) {
+          for (int i = 0; i < nx * ny; ++i) {
+            if (!(std::abs(want[k][i] - got[k][i]) < 1e-10)) {
+              std::cerr << "Fast transform mismatch on " << nx << 'x' << ny
+                        << ", output " << k << " element " << i << '\n';
+              return false;
+            }
+          }
+        }
+      }
+    }
+  }
+  return true;
+}
+} // namespace
+
 // Manufactured Neumann solutions exercise both field directions, the DC
 // removal, and nonsquare grids without depending on the transform algorithm.
 int main() {
+  if (!fast_matches_dense()) {
+    return 1;
+  }
   for (bool fast : {false, true}) {
     std::vector<std::pair<int, int>> shapes{
         {7, 11}, {16, 16}, {64, 32}, {128, 64}, {128, 128}, {128, 256}};
     if (fast) {
       shapes.emplace_back(512, 128);
       shapes.emplace_back(512, 512);
+      shapes.emplace_back(1024, 64);
+      shapes.emplace_back(64, 1024);
     }
     for (double screening : {0., 2.3}) {
       for (const auto &shape : shapes) {
