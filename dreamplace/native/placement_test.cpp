@@ -2,6 +2,7 @@
 #include "dreamplace/native/placement.hpp"
 #include "dreamplace/native/rudy.hpp"
 
+#include <algorithm>
 #include <array>
 #include <barrier>
 #include <cmath>
@@ -3329,6 +3330,9 @@ void route_policy_helpers() {
 // wirelength runs away from its best trade against density. The plateau stop
 // returns the least-overflow sample.
 struct WellRun {
+  // The compensated run can briefly reach 5% overflow. Keep its best sample
+  // infeasible so the runaway guard remains responsible for selection.
+  static constexpr double stop_overflow = .04;
   Result result;
   int inside = 0;
   double max_weight = 0, wirelength = 0;
@@ -3381,7 +3385,9 @@ WellRun compensated_macro_well(bool level, int plateau) {
   o.bins_x = o.bins_y = 16;
   o.max_iterations = o.min_slice_iterations = 1500;
   o.target_density = .6;
-  o.stop_overflow = .05;
+  o.stop_overflow = WellRun::stop_overflow;
+  // Spread cells out of the macro before the plateau window can expire.
+  o.initial_density_weight = 2;
   o.adaptive_density = true;
   o.post_density_factor = 4;
   o.add_fillers = true;
@@ -3413,7 +3419,7 @@ WellRun compensated_macro_well(bool level, int plateau) {
 void compensated_macro_is_not_a_well() {
   const auto well = compensated_macro_well(false, 0);
   const auto level = compensated_macro_well(true, 0);
-  const auto stop = compensated_macro_well(false, 6);
+  const auto stop = compensated_macro_well(false, 4);
   std::cerr << "macro well: default overflow " << well.result.overflow
             << " inside " << well.inside << " weight " << well.max_weight
             << " iterations " << well.result.iterations << "; level overflow "
@@ -3424,21 +3430,27 @@ void compensated_macro_is_not_a_well() {
             << " selected " << stop.result.selected_iteration << "; HPWL "
             << well.wirelength << ' ' << level.wirelength << ' '
             << stop.wirelength << '\n';
-  check(well.result.overflow > .05 && well.max_weight > 100 * level.max_weight,
+  check(well.result.overflow > WellRun::stop_overflow &&
+            well.max_weight > 100 * level.max_weight,
         "fixture no longer reproduces the compensated macro well");
   check(well.max_weight < 1e5 && well.result.density_stalled &&
             well.result.iterations < 1500 &&
             well.result.selected_iteration < well.result.iterations &&
             well.wirelength < 1.25 * level.wirelength,
         "a runaway did not return its best trade of wirelength and density");
-  check(level.result.overflow <= .05 && level.max_weight < 1e3 &&
-            2 * level.inside < well.inside &&
+  check(level.result.overflow <= WellRun::stop_overflow &&
+            level.max_weight < 1e3 && 2 * level.inside < well.inside &&
             level.wirelength < well.wirelength,
         "fixed charge level still pulls cells into the macro");
-  check(stop.result.iterations < well.result.iterations &&
+  const auto &history = stop.result.history;
+  const auto least = std::ranges::min_element(history, {}, &GpSample::overflow);
+  check(least != history.end() && least->overflow < .1 &&
+            stop.result.iterations < well.result.iterations &&
             stop.result.selected_iteration < stop.result.iterations &&
-            stop.wirelength < well.wirelength,
+            stop.result.selected_iteration == least->iteration,
         "plateau stop did not return the least-overflow sample");
+  near(stop.wirelength, least->hpwl, 1e-6,
+       "plateau stop did not restore the selected placement");
 }
 int main() {
   try {
