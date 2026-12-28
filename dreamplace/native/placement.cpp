@@ -575,7 +575,8 @@ void options_check(const Options &o) {
           "invalid iteration limit or bin count (2..1024)");
   require(std::isfinite(o.cell_repulsion_weight) && o.cell_repulsion_weight >= 0 &&
               std::isfinite(o.cell_repulsion_reach) && o.cell_repulsion_reach > 0 &&
-              o.cell_repulsion_reach <= 4 && o.cell_repulsion_start >= 0,
+              o.cell_repulsion_reach <= 4 && o.cell_repulsion_overflow > 0 &&
+              o.cell_repulsion_overflow <= 1,
           "invalid cell repulsion options");
   require(finite(o.local_density_weight) && o.local_density_weight >= 0 &&
               finite(o.local_density_range) && o.local_density_range > 0 &&
@@ -1565,6 +1566,8 @@ GpState rebind_state(const Design &design, const GpState &old,
   next.last_checkpoint = next.iteration;
   next.previous_hpwl = -1;
   next.previous_overflow = -1;
+  // Its coefficient was measured against the forces of the old objective.
+  next.cell_repulsion_scale = std::min(next.cell_repulsion_scale, 0.);
   next.checkpoint_invoked = false;
   next.align_pairs.clear();
   next.routing_utilization.clear();
@@ -2009,7 +2012,7 @@ Result place(Design &design, const Options &options, GpState *state,
     salt(0x63656c6c72657075ULL);
     salt(std::bit_cast<std::uint64_t>(o.cell_repulsion_weight));
     salt(std::bit_cast<std::uint64_t>(o.cell_repulsion_reach));
-    salt(std::uint64_t(o.cell_repulsion_start));
+    salt(std::bit_cast<std::uint64_t>(o.cell_repulsion_overflow));
   }
   if (o.macro_cell_density_weight) {
     salt(0x6d6163726f726563ULL); // long-range, stage-calibrated cell pressure
@@ -2709,7 +2712,13 @@ Result place(Design &design, const Options &options, GpState *state,
     std::unique_ptr<detail::LocalDensity> local_density;
     std::unique_ptr<detail::LocalDensity> macro_cell_density;
     double macro_cell_scale = -1;
-    double cell_repulsion_scale = -1;  // frozen at the first step the cell repulsion runs
+    double cell_repulsion_scale = warm ? state->cell_repulsion_scale : -1;
+    // A solve that settles an already spread placement (hold_overflow: region
+    // refinement, area resume) has no clumped start to wait out.
+    if (cell_repulsion_scale < 0 &&
+        (o.hold_overflow || o.cell_repulsion_overflow >= 1)) {
+      cell_repulsion_scale = 0;
+    }
     const auto rebuild_macro_cell_density = [&] {
       if (o.macro_cell_density_weight <= 0) {
         return;
@@ -3218,6 +3227,7 @@ Result place(Design &design, const Options &options, GpState *state,
       s.density_initialized = density_initialized;
       s.previous_overflow = previous_overflow;
       s.previous_hpwl = previous_hpwl;
+      s.cell_repulsion_scale = cell_repulsion_scale;
       s.momentum = t;
       s.step = alpha;
       s.inflation = inflation;
@@ -3255,6 +3265,7 @@ Result place(Design &design, const Options &options, GpState *state,
       density_initialized = saved.density_initialized;
       previous_overflow = saved.previous_overflow;
       previous_hpwl = saved.previous_hpwl;
+      cell_repulsion_scale = saved.cell_repulsion_scale;
       t = saved.momentum;
       alpha = saved.step;
       convergence = saved.convergence;
@@ -3327,7 +3338,8 @@ Result place(Design &design, const Options &options, GpState *state,
                  wirelength_epoch, restart, last_checkpoint, checkpoint_invoked,
                  movable_updates_active, movable_updates_retired,
                  density_weight, density_initialized, t, alpha, previous_hpwl,
-                 previous_overflow, held_overflow, macro_cell_scale, macro_pull_changed,
+                 previous_overflow, held_overflow, macro_cell_scale,
+                 cell_repulsion_scale, macro_pull_changed,
                  convergence.checkpoint_milestone, convergence.density_iteration,
                  convergence.deadline, convergence.stable_samples, convergence.previous_hpwl,
                  convergence.previous_inflation, convergence.timing_observed,
@@ -4194,13 +4206,11 @@ Result place(Design &design, const Options &options, GpState *state,
                                        std::chrono::steady_clock::now() - begin)
                                        .count();
       }
-      // A solve that settles an already spread placement (hold_overflow: region refinement, area resume) has no
-      // clumped start to wait out: the repulsion runs from its first step.
-      if (o.cell_repulsion_weight > 0 && (global_iter >= o.cell_repulsion_start || o.hold_overflow)) {
+      if (o.cell_repulsion_weight > 0 && cell_repulsion_scale >= 0) {
         const auto begin = std::chrono::steady_clock::now();
         std::vector<double> rx, ry;
         const double force = cell_repulsion_gradient(d, o.cell_repulsion_reach, rx, ry);
-        if (cell_repulsion_scale < 0 && force > 0) {
+        if (cell_repulsion_scale == 0 && force > 0) {
           double base = 0;
           for (int i = 0; i < d.num_movable; ++i) {
             if (d.node_macro.empty() || !d.node_macro[i]) {
@@ -4217,11 +4227,14 @@ Result place(Design &design, const Options &options, GpState *state,
             }
           }
           cell_repulsion_scale = o.cell_repulsion_weight * base / std::max(reference, 1e-12);
-          r.cell_repulsion_coefficient = cell_repulsion_scale;
           std::fprintf(stderr, "cell repulsion: step %d coefficient %.4g force %.4g base %.4g reference %.4g\n",
                        global_iter, cell_repulsion_scale, force, base, reference);
         }
-        const double scale = std::max(0., cell_repulsion_scale);
+        const double scale = cell_repulsion_scale;
+        if (scale > 0 && r.cell_repulsion_start < 0) {
+          r.cell_repulsion_start = global_iter;
+          r.cell_repulsion_coefficient = scale;
+        }
         for (int i = 0; i < d.num_movable; ++i) {
           wg.x[i] += scale * rx[i];
           wg.y[i] += scale * ry[i];
@@ -5310,6 +5323,9 @@ Result place(Design &design, const Options &options, GpState *state,
                      o.scale_macro_density, o.macro_transparency.always,
                      exclusion_scale, true, &r.overflow_floor);
         const double excess = excess_overflow(r.overflow, r.overflow_floor);
+        if (cell_repulsion_scale < 0 && excess <= o.cell_repulsion_overflow) {
+          cell_repulsion_scale = 0;
+        }
         const double current_hpwl = hpwl(physical);
         const double selection_cost = selection_cost_of(physical, current_hpwl);
         if (guard_runaway && global_iter >= 39) {

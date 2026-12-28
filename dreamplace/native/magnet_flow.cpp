@@ -355,6 +355,13 @@ Result magnet_place(Design &design, const Options &options) {
   };
   Result costs, last;
   int iteration = 0;
+  // The next solve goes on with the forces that the last one had reached.
+  const auto go_on = [&] {
+    if (!last.history.empty())
+      control.initial_density_weight = last.history.back().density_weight;
+    if (last.cell_repulsion_start >= 0)
+      control.cell_repulsion_overflow = 1;
+  };
   double initial_hpwl = hpwl(source);
   // Each successful batch contracts actual Design nodes. Geometry-dependent
   // scratch, density/filler maps and momentum restart at current poses. Stage
@@ -461,8 +468,7 @@ Result magnet_place(Design &design, const Options &options) {
       runtime->groups = int(mapping.groups.size());
       runtime->event(iteration, MagnetEvent::round);
       capture(expand_macros(grouped, source, mapping), iteration, "magnet");
-      if (!last.history.empty())
-        control.initial_density_weight = last.history.back().density_weight;
+      go_on();
     }
   // Snap and LP operate on the contracted rectangles, never on members. The
   // host can refine their common translation, but cannot break rigid offsets.
@@ -515,8 +521,7 @@ Result magnet_place(Design &design, const Options &options) {
     control.terminal_update = nullptr;
     control.max_iterations = options.max_iterations - iteration;
     control.iteration_offset = iteration;
-    if (!last.history.empty())
-      control.initial_density_weight = last.history.back().density_weight;
+    go_on();
     last = place(grouped, control);
     add_costs(costs, last);
     iteration += last.iterations;

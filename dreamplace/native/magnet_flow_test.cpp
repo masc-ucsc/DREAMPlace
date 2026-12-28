@@ -170,6 +170,44 @@ void timing_observation_survives_merges_and_snap_relaxation() {
     check(!next_stage.timing_observed && next_stage.timing_satisfied);
   }
 }
+void cell_repulsion_goes_on_after_a_merge() {
+  auto d = pair();
+  constexpr int cells = 40;
+  d.num_movable += cells;
+  for (int i = 0; i < cells; ++i) {
+    d.node_x.push_back(90 + i % 5);
+    d.node_y.push_back(90 + i / 5);
+    d.node_size_x.push_back(2);
+    d.node_size_y.push_back(1);
+  }
+  const auto count = size_t(d.num_movable);
+  d.node_halo_x.resize(count, 0);
+  d.node_halo_y.resize(count, 0);
+  d.node_macro.resize(count, 0);
+  d.node_align_class.resize(count, 0);
+  d.node_snap_class.resize(count, 0);
+  d.flat_net2pin_start = {0};
+  for (int i = 0; i + 1 < cells; ++i) {
+    for (int node : {2 + i, 3 + i}) {
+      d.flat_net2pin.push_back(int(d.pin2node.size()));
+      d.pin2node.push_back(node);
+      d.pin_offset_x.push_back(1);
+      d.pin_offset_y.push_back(.5);
+    }
+    d.flat_net2pin_start.push_back(int(d.pin2node.size()));
+  }
+  d.build_maps();
+  auto o = controls();
+  o.magnet.settle_window = 40;
+  o.cell_repulsion_weight = 1;
+  const auto r = place(d, o);
+  const auto merge =
+      std::ranges::find(r.magnet->rounds, "merged", &MagnetRound::reason);
+  // The cells had started to push each other before the macros merged, and the
+  // solve after it goes on with that from its first step.
+  check(merge != r.magnet->rounds.end() && merge->iteration > 20);
+  check(r.cell_repulsion_start == merge->iteration);
+}
 void density_continuation_deadline_is_stage_wide() {
   auto d = pair();
   auto o = controls();
@@ -620,6 +658,7 @@ int main() {
     real_gp();
     routing_model_latch_survives_group_restarts();
     accepted_routing_probe_is_not_repeated_after_a_merge();
+    cell_repulsion_goes_on_after_a_merge();
     density_continuation_deadline_is_stage_wide();
     timing_observation_survives_merges_and_snap_relaxation();
     caps_and_invalid();

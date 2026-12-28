@@ -62,7 +62,8 @@ void same_state(const GpState &a, const GpState &b) {
         a.movable_holds == b.movable_holds &&
         a.movable_updates_retired == b.movable_updates_retired &&
         a.checkpoint_invoked == b.checkpoint_invoked &&
-        a.last_checkpoint == b.last_checkpoint);
+        a.last_checkpoint == b.last_checkpoint &&
+        a.cell_repulsion_scale == b.cell_repulsion_scale);
 }
 void external_route_retains_cadence_and_rolls_back_failures() {
   auto d = fixture();
@@ -322,6 +323,92 @@ void split_equivalence() {
         same_state(reference, state);
       }
     }
+  }
+}
+void cell_repulsion_waits_for_the_cells_to_spread() {
+  // A chain of cells that start on one spot.
+  Design d;
+  d.layout = {0, 0, 32, 32, 1, 1};
+  d.num_movable = 100;
+  for (int i = 0; i < d.num_movable; ++i) {
+    d.node_x.push_back(15 + .01 * (i % 10));
+    d.node_y.push_back(15 + .01 * (i / 10));
+    d.node_size_x.push_back(2);
+    d.node_size_y.push_back(1);
+  }
+  for (double x : {0., 32.}) {
+    d.node_x.push_back(x);
+    d.node_y.push_back(16);
+    d.node_size_x.push_back(0);
+    d.node_size_y.push_back(0);
+  }
+  d.node_macro.assign(d.node_x.size(), 0);
+  d.flat_net2pin_start = {0};
+  for (int net = 0; net <= d.num_movable; ++net) {
+    for (int node : {net == 0 ? d.num_movable : net - 1,
+                     net == d.num_movable ? d.num_movable + 1 : net}) {
+      d.flat_net2pin.push_back(int(d.pin2node.size()));
+      d.pin2node.push_back(node);
+      const bool cell = node < d.num_movable;
+      d.pin_offset_x.push_back(cell ? 1 : 0);
+      d.pin_offset_y.push_back(cell ? .5 : 0);
+    }
+    d.flat_net2pin_start.push_back(int(d.pin2node.size()));
+  }
+  d.build_maps();
+  Options o;
+  o.num_threads = 1;
+  o.bins_x = o.bins_y = 8;
+  o.target_density = .4;
+  o.max_iterations = o.min_iterations = o.schedule_iterations = 400;
+  o.legalize = o.detailed_place = o.add_fillers = false;
+  o.cell_repulsion_weight = 1;
+  auto full = d;
+  GpState reference;
+  const auto run = place(full, o, &reference);
+  const int start = run.cell_repulsion_start;
+  check(start > 20 && start < 300 && run.cell_repulsion_coefficient > 0);
+  for (const auto &sample : run.history) {
+    if (sample.iteration <= start) {
+      check((sample.overflow <= o.cell_repulsion_overflow) ==
+            (sample.iteration == start));
+    }
+  }
+  check(reference.cell_repulsion_scale == run.cell_repulsion_coefficient);
+  // It starts once, and its coefficient stays through a pause.
+  for (int split_at : {start - 7, start, start + 7}) {
+    auto split = d;
+    GpState state;
+    auto part = o;
+    part.max_iterations = split_at;
+    const auto first = place(split, part, &state);
+    check((first.cell_repulsion_start >= 0) == (split_at > start));
+    part.max_iterations = 400 - split_at;
+    const auto second = place(split, part, &state);
+    check(second.cell_repulsion_start == std::max(start, split_at));
+    check(split.node_x == full.node_x && split.node_y == full.node_y);
+    same_state(reference, state);
+  }
+  // Cells that need no spreading get it at once.
+  o.max_iterations = o.min_iterations = o.schedule_iterations = 5;
+  auto clump = d;
+  check(place(clump, o).cell_repulsion_start == -1);
+  o.cell_repulsion_overflow = 1;
+  clump = d;
+  check(place(clump, o).cell_repulsion_start == 0);
+  o.cell_repulsion_overflow = .5;
+  o.hold_overflow = true;
+  auto spread = full;
+  check(place(spread, o).cell_repulsion_start == 0);
+  for (double wrong : {0., 100.}) {
+    o.cell_repulsion_overflow = wrong;
+    bool rejected = false;
+    try {
+      place(clump, o);
+    } catch (const std::invalid_argument &) {
+      rejected = true;
+    }
+    check(rejected);
   }
 }
 void checkpoint_milestones() {
@@ -695,6 +782,7 @@ int main() {
     external_route_controls_convergence();
     deferred_rebind_refills_atomically();
     split_equivalence();
+    cell_repulsion_waits_for_the_cells_to_spread();
     checkpoint_milestones();
     atomic_rejection();
     refill_rebound_whitespace();

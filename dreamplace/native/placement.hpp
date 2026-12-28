@@ -541,10 +541,13 @@ struct Options {
   int auxiliary_bins = 0;
   // Short-range cell repulsion: each movable standard cell is a disc of its own area; two cells closer than
   // cell_repulsion_reach times the sum of their radii push apart with energy (overlap depth)^2. The coefficient is
-  // calibrated once, when the term starts (global step cell_repulsion_start), to cell_repulsion_weight times the
-  // ordinary wirelength + density force, and then frozen, so it stays strong while the overlap shrinks. 0: off.
+  // calibrated once, when the term starts, to cell_repulsion_weight times the ordinary wirelength + density force,
+  // and then frozen, so it stays strong while the overlap shrinks. 0: off.
+  // The term starts when the density overflow has first fallen to cell_repulsion_overflow (1: at the first step). In
+  // a clump each cell overlaps hundreds of others: the pairs cost most of the solve there, and the forces of a clump
+  // are no measure for the coefficient that the spread cells need.
   double cell_repulsion_weight = 0, cell_repulsion_reach = 1.5;
-  int cell_repulsion_start = 100;
+  double cell_repulsion_overflow = .5;
   double local_density_weight = 0, local_density_range = 4,
          local_density_jitter = .01;
   double local_density_target = -1; // -1 inherits the global target density
@@ -891,6 +894,7 @@ struct Result {
   int iterations = 0, selected_iteration = 0;
   double local_density_seconds = 0, local_density_force = 0;
   double cell_repulsion_coefficient = 0, cell_repulsion_force = 0, cell_repulsion_seconds = 0;
+  int cell_repulsion_start = -1;  // the global step of its first force; -1: it did not run
   double macro_cell_density_seconds = 0, macro_cell_density_force = 0;
   double macro_cell_density_screening_length = 0;
   double macro_cell_density_coefficient = 0;
@@ -935,6 +939,9 @@ struct GpState {
   double density_weight = 0, momentum = 1, step = 0;
   bool density_initialized = false;
   double previous_overflow = -1, previous_hpwl = 0;
+  // Of the cell repulsion. < 0: it waits for the cells to spread, 0: it waits for
+  // two cells to overlap, > 0: its frozen coefficient.
+  double cell_repulsion_scale = -1;
   std::vector<double> x, y, prev_x, prev_y, old_gx, old_gy, old_ex, old_ey;
   std::vector<double> inflation;
   std::vector<double>
